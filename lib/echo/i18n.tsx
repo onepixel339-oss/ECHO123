@@ -444,6 +444,7 @@ const EN: Dict = {
   "details.inLibrary": "In your library",
   "details.recommend": "Similar to your taste",
   "details.notRatedHint": "Unrated — adding a rating teaches your map.",
+  "details.artworkFrom": "Artwork from {source}.",
 
   // ---- settings
   "settings.title": "Settings",
@@ -1061,6 +1062,7 @@ const AR: Dict = {
   "details.inLibrary": "في مكتبتك",
   "details.recommend": "يشبه ذوقك",
   "details.notRatedHint": "بلا تقييم — إضافة تقييم تعلّم خريطتك.",
+  "details.artworkFrom": "الغلاف من {source}.",
 
   "settings.title": "الإعدادات",
   "settings.language": "اللغة",

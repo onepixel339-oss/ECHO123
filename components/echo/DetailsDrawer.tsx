@@ -24,6 +24,7 @@ import { useArabicTranslation } from "./useSynopsisTranslation";
 import { Input } from "@/components/ui/input";
 import { similarity } from "@/lib/echo/engine/similarity";
 import { computeIdf } from "@/lib/echo/engine/features";
+import { resolveArtwork, type ArtworkRecord } from "@/lib/echo/artwork";
 import { DEMO_CATALOGUE, demoToMediaItem } from "@/lib/echo/data/demoCatalogue";
 import { relatedWorksForLocalId } from "@/lib/echo/data/curatedLinks";
 import type { LibraryStatus, MediaItem, Rating } from "@/lib/echo/types";
@@ -71,6 +72,22 @@ export function DetailsDrawer() {
   React.useEffect(() => {
     setNote(entry?.personalNote ?? "");
   }, [entry?.id, entry?.personalNote]);
+
+  // artwork provenance: which licensed source supplied the displayed art
+  // (records that already carry their provider's artwork resolve instantly)
+  const [artworkRecord, setArtworkRecord] = React.useState<ArtworkRecord | null>(null);
+  React.useEffect(() => {
+    let cancelled = false;
+    setArtworkRecord(null);
+    if (item) {
+      void resolveArtwork(item).then((record) => {
+        if (!cancelled) setArtworkRecord(record);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [item]);
 
   const idf = React.useMemo(() => computeIdf([...media, ...DEMO_BY_ID.values()]), [media]);
 
@@ -566,6 +583,22 @@ export function DetailsDrawer() {
               {t("details.source")}:{" "}
               {item.provider === "echo-demo" ? t("demo.sourceNote") : (item.sourceAttribution ?? item.provider)}
             </p>
+            {artworkRecord && artworkRecord.provider !== item.provider && (
+              <p className="mt-0.5">
+                {/^https?:\/\//i.test(artworkRecord.sourceUrl ?? "") ? (
+                  <a
+                    href={artworkRecord.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-echo-accent hover:underline"
+                  >
+                    {t("details.artworkFrom", { source: artworkRecord.providerLabel })}
+                  </a>
+                ) : (
+                  t("details.artworkFrom", { source: artworkRecord.providerLabel })
+                )}
+              </p>
+            )}
             {item.canonicalUrl && (
               <a
                 href={item.canonicalUrl}

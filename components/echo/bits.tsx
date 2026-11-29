@@ -10,6 +10,11 @@ import { Star, Clapperboard, Tv, Sparkles, Heart, Gamepad2, BookOpen, ScrollText
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/echo/i18n";
 import { posterDataUrl } from "@/lib/echo/poster";
+import {
+  isUsableArtworkUrl,
+  markArtworkUrlFailed,
+  resolveArtwork,
+} from "@/lib/echo/artwork";
 import type { LibraryStatus, MediaItem, MediaType, Rating, UserMediaEntry } from "@/lib/echo/types";
 import { RATING_MAX } from "@/lib/echo/types";
 
@@ -186,6 +191,12 @@ export function mediaTypeLabel(type: MediaType): string {
 
 // ---------- poster ----------
 
+/** First paint: the record's own artwork, else the generated tile. The
+ *  shared resolver may swap in real artwork asynchronously afterwards. */
+function initialPosterSrc(item: MediaItem, width: number, height: number): string {
+  return isUsableArtworkUrl(item.posterUrl) ? item.posterUrl : posterDataUrl(item, width, height);
+}
+
 export function PosterTile({
   item,
   className,
@@ -200,15 +211,40 @@ export function PosterTile({
   alt?: string;
 }) {
   const { lang } = useI18n();
-  const [src, setSrc] = React.useState<string>(() => item.posterUrl ?? posterDataUrl(item, width, height));
+  const [src, setSrc] = React.useState<string>(() => initialPosterSrc(item, width, height));
+  /** URLs this tile already failed on (broken-image loop guard). */
+  const failedHereRef = React.useRef<Set<string>>(new Set());
+
   React.useEffect(() => {
-    setSrc(item.posterUrl ?? posterDataUrl(item, width, height));
+    failedHereRef.current = new Set();
+    setSrc(initialPosterSrc(item, width, height));
+    let cancelled = false;
+    // no artwork on the record itself → ask the shared resolver (cached,
+    // deduped, license-gated). The generated tile shows until it answers.
+    if (!isUsableArtworkUrl(item.posterUrl)) {
+      void resolveArtwork(item).then((record) => {
+        if (!cancelled && record) setSrc(record.url);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
   }, [item, width, height]);
+
   const title = lang === "ar" && item.titleAr ? item.titleAr : item.title;
-  // broken remote poster → deterministic generated artwork
+
+  // a remote poster that fails to load falls through to the NEXT source
+  // via the shared resolver, and only then to the generated artwork
   const onError = React.useCallback(() => {
-    setSrc(posterDataUrl(item, width, height));
-  }, [item, width, height]);
+    const failed = src;
+    if (!failed || failedHereRef.current.has(failed)) return;
+    failedHereRef.current.add(failed);
+    markArtworkUrlFailed(failed);
+    void resolveArtwork(item, { excludeUrls: [failed] }).then((record) => {
+      setSrc(record ? record.url : posterDataUrl(item, width, height));
+    });
+  }, [item, width, height, src]);
+
   if (!src) {
     // never pass an empty src (forces a full page re-download)
     return (
@@ -226,6 +262,7 @@ export function PosterTile({
       width={width}
       height={height}
       loading="lazy"
+      decoding="async"
       draggable={false}
       onError={onError}
       className={cn("rounded-lg object-cover select-none", className)}

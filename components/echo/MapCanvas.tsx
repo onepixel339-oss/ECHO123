@@ -22,6 +22,10 @@ import type { Cluster, MediaItem, SimEdge, UserMediaEntry } from "@/lib/echo/typ
 import type { Position, Positions } from "@/lib/echo/engine/layout";
 import { computeIslandOutline } from "@/lib/echo/engine/layout";
 import { drawPosterTile } from "@/lib/echo/poster";
+import {
+  loadArtworkImage,
+  resolveLoadableArtwork,
+} from "@/lib/echo/artwork";
 import { mapNodeRadius } from "./bits";
 import { useI18n } from "@/lib/echo/i18n";
 import { vocabLabel } from "@/lib/echo/data/vocab";
@@ -145,7 +149,13 @@ export function MapCanvas(props: MapCanvasProps) {
   });
   const dragRef = React.useRef({ active: false, moved: 0, lastX: 0, lastY: 0 });
   const posterCacheRef = React.useRef(new Map<string, HTMLCanvasElement>());
-  const imageCacheRef = React.useRef(new Map<string, HTMLImageElement | "loading" | "failed">());
+  /** Per-title poster bitmap pipeline state. "pending" while loading (or
+   *  resolving artwork through the shared resolver), "loaded" with the
+   *  bitmap, "exhausted" when every source failed — the generated tile
+   *  then stays for the rest of the session. */
+  const imageCacheRef = React.useRef(
+    new Map<string, { status: "pending" | "loaded" | "exhausted"; url?: string; img?: HTMLImageElement }>(),
+  );
   const paletteRef = React.useRef<{ key: string; pal: MapPalette | null }>({ key: "", pal: null });
   const rafRef = React.useRef(0);
 
@@ -274,28 +284,30 @@ export function MapCanvas(props: MapCanvasProps) {
 
   const drawRef = React.useRef<() => void>(() => {});
 
-  /** async real-poster loading with generated fallback */
+  /** Real-poster pipeline: record artwork, resolver-acquired artwork, then
+   *  the generated tile (drawn by posterFor). Same shared resolver as
+   *  PosterTile, so the map and every list show the same image. */
   const posterImage = React.useCallback(
     (item: MediaItem): HTMLImageElement | null => {
-      if (!item.posterUrl) return null;
       const cache = imageCacheRef.current;
-      const hit = cache.get(item.localId);
-      if (hit instanceof HTMLImageElement) {
-        return hit.complete && hit.naturalWidth > 0 ? hit : null;
-      }
-      if (hit === "failed") return null;
-      if (hit === "loading") return null;
-      cache.set(item.localId, "loading");
-      const img = new Image();
-      img.decoding = "async";
-      img.onload = () => {
-        cache.set(item.localId, img);
+      const entry = cache.get(item.localId);
+      if (entry?.status === "loaded" && entry.img) return entry.img;
+      if (entry?.status === "pending" || entry?.status === "exhausted") return null;
+
+      cache.set(item.localId, { status: "pending" });
+      void (async () => {
+        // Walk EVERY eligible source: the record's own poster first, then
+        // the resolver's chain; each image load failure moves on to the NEXT
+        // source (excludeUrls), and only when all of them are exhausted is
+        // the generated tile final (Artwork Coverage 01 review fix).
+        const hit = await resolveLoadableArtwork(item, (url) => loadArtworkImage(url));
+        if (!hit) {
+          cache.set(item.localId, { status: "exhausted" });
+          return;
+        }
+        cache.set(item.localId, { status: "loaded", url: hit.url, img: hit.value });
         requestDraw();
-      };
-      img.onerror = () => {
-        cache.set(item.localId, "failed");
-      };
-      img.src = item.posterUrl;
+      })();
       return null;
     },
     [requestDraw],

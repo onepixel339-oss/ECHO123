@@ -23,7 +23,7 @@ import { SyncEngine, type EchoStoreShape } from "../../sync/engine";
 import type { AuthClientPort, AuthSession } from "../../sync/auth";
 import { subscribeToLocalMutations, emitLocalMutation, emitLocalCleared } from "../../sync/localMutations";
 import { getAllOutbox, clearOutbox } from "../../sync/outbox";
-import { openDB, closeDB, STORES } from "../../localdb";
+import { openDB, closeDB, STORES, clearAllLocalData } from "../../localdb";
 import type { SyncOp } from "../../sync/types";
 
 // ── a scripted transport ────────────────────────────────────────────────
@@ -230,6 +230,14 @@ async function freshSyncMeta() {
 async function makeEngine(handlers: Parameters<typeof makeTransport>[0]) {
   await clearOutbox();
   await freshSyncMeta();
+  // Hermetic library state: bun runs every suite in ONE process, and other
+  // suites (e.g. mangaComics' export/import round-trips) leave works /
+  // workLinks rows in the shared fake IndexedDB. The keep-local bootstrap
+  // snapshot reads those stores via db.getAllWorks()/getAllWorkLinks(), so
+  // without this wipe those leftovers get seeded into the outbox and the
+  // pushed-op assertions below see foreign records (found as an
+  // order-dependent failure: green alone, red after mangaComics.test.ts).
+  await clearAllLocalData();
   const { served, fetchImpl } = makeTransport(handlers);
   const auth = new ScriptedAuth();
   const { store, state } = makeStore();

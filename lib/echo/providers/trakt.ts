@@ -32,6 +32,7 @@ import { stampCatalogProvenance } from "./provenance";
 import { providerCacheTtlMs } from "./registry";
 
 const PROXY = "/api/echo/providers/trakt";
+const ARTWORK_PROXY = "/api/echo/providers/trakt/artwork";
 
 /** One raw Trakt search row (shared shape for /search/movie and /search/show). */
 export interface TraktSearchRow {
@@ -94,6 +95,15 @@ interface ProxyEnvelope {
   results?: MediaItem[];
   error?: string;
   retryAfterMs?: number;
+}
+
+/** Artwork proxy envelope (format=json): the URL is the same-origin proxy
+ *  route that serves the cached image bytes. */
+export interface ArtworkEnvelope {
+  configured?: boolean;
+  found?: boolean;
+  url?: string;
+  error?: string;
 }
 
 /** Client-side adapter: asks ECHO's server proxy (which holds the client_id). */
@@ -188,6 +198,29 @@ export class TraktProvider implements CatalogueProvider {
     }
   }
 
+  /**
+   * Poster artwork for "movie/123" | "series/456" | "imdb/tt1234567" via the
+   * server proxy (Artwork Coverage 01). Returns the SAME-ORIGIN proxy URL to
+   * render — Trakt's CDN is never hotlinked, the proxy caches the bytes.
+   * Null when the deployment has no TRAKT_CLIENT_ID or Trakt has no poster.
+   */
+  async artworkUrl(providerId: string): Promise<string | null> {
+    if (this.unconfigured) return null;
+    let env: ArtworkEnvelope;
+    try {
+      env = await fetchJson<ArtworkEnvelope>(
+        `${ARTWORK_PROXY}?id=${encodeURIComponent(providerId)}&format=json`,
+      );
+    } catch {
+      return null; // proxy unreachable — artwork simply stays unresolved
+    }
+    if (env.configured === false) {
+      this.unconfigured = true;
+      return null;
+    }
+    return env.found && env.url ? env.url : null;
+  }
+
   getAttribution() {
     return {
       name: "Trakt",
@@ -230,3 +263,139 @@ export async function traktUpstreamSearch(
 
 /** Registry-capped session cache TTL for the proxy (server instance memory). */
 export const TRAKT_CACHE_TTL_MS = providerCacheTtlMs("trakt") || 10 * 60_000;
+
+/* --------------------------- images (Artwork Coverage 01) --------------------------- */
+
+/**
+ * Trakt image objects (developer.trakt.tv/docs/images): request
+ * `?extended=full` and media objects carry an `images` object whose members
+ * are arrays of URL strings — WITHOUT the https:// scheme, which callers
+ * must prepend. Images are served in WebP.
+ *
+ * Trakt API Use Policy — Caching and images: "Images returned by the API may
+ * be displayed in free and paid apps and MUST be cached." The images guide
+ * additionally states: "All images are required to be cached in your app or
+ * server and not loaded directly from our CDN. Hotlinking images is not
+ * allowed and will be blocked." ECHO therefore NEVER renders walter CDN URLs
+ * in the browser: the /api/echo/providers/trakt/artwork proxy fetches the
+ * bytes once, keeps them in a bounded LRU byte cache, and serves them from
+ * ECHO's own origin.
+ */
+export interface TraktImages {
+  poster?: string[];
+  fanart?: string[];
+  logo?: string[];
+  banner?: string[];
+  thumb?: string[];
+}
+
+export interface TraktImagesMediaObject {
+  title?: string;
+  year?: number;
+  ids?: { trakt?: number; slug?: string; imdb?: string; tmdb?: number };
+  images?: TraktImages;
+}
+
+export interface TraktImagesRow {
+  type?: string;
+  movie?: TraktImagesMediaObject;
+  show?: TraktImagesMediaObject;
+}
+
+/** Poster URL size preference (walter CDN paths embed a size segment). */
+function posterSizeScore(url: string): number {
+  if (url.includes("/posters/large/") || url.includes("/posters/full/")) return 3;
+  if (url.includes("/posters/medium/")) return 2;
+  if (url.includes("/posters/thumb/") || url.includes("/posters/tiny/")) return 0;
+  return 1;
+}
+
+/**
+ * Best poster from a Trakt images array: prefer the largest size segment,
+ * then the earliest entry (Trakt orders by community rating). Pure —
+ * exported for tests. Returns the URL WITHOUT a scheme, exactly as Trakt
+ * ships it.
+ */
+export function pickBestTraktPoster(urls: string[] | undefined): string | undefined {
+  if (!urls?.length) return undefined;
+  let best: string | undefined;
+  let bestScore = -1;
+  for (const raw of urls) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    const score = posterSizeScore(raw);
+    if (score > bestScore) {
+      best = raw.trim();
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/** Trakt image URLs ship scheme-less — prepend https:// (per their docs). */
+export function normalizeTraktImageUrl(url: string): string {
+  return /^https?:\/\//i.test(url) ? url : `https://${url}`;
+}
+
+/**
+ * Fetch the poster image URL for a Trakt movie/show id, server-side.
+ * Uses the detail endpoint with `extended=full`, which embeds the images
+ * object. Throws the shared ProviderError codes on failure.
+ */
+export async function traktUpstreamPosterUrl(
+  kind: "movie" | "show",
+  traktId: string,
+  clientId: string,
+): Promise<string | undefined> {
+  const res = await fetch(
+    `https://api.trakt.tv/${kind}s/${encodeURIComponent(traktId)}?extended=full`,
+    {
+      headers: {
+        "Content-Type": "application/json",
+        "trakt-api-version": "2",
+        "trakt-api-key": clientId,
+      },
+      signal: AbortSignal.timeout(10_000),
+      cache: "no-store",
+    },
+  );
+  if (res.status === 401 || res.status === 403) throw new ProviderError("unauthorized");
+  if (res.status === 404) throw new ProviderError("not_found");
+  if (res.status === 429) throw new ProviderError("rate_limited");
+  if (!res.ok) throw new ProviderError("unavailable");
+  const obj = (await res.json()) as TraktImagesMediaObject;
+  return pickBestTraktPoster(obj?.images?.poster);
+}
+
+/**
+ * Fetch the poster image URL for an IMDb id (movie or show), server-side.
+ * Search-by-id with `extended=full` returns rows whose media object embeds
+ * the images object.
+ */
+export async function traktUpstreamPosterUrlByImdb(
+  imdbId: string,
+  clientId: string,
+): Promise<string | undefined> {
+  const res = await fetch(
+    `https://api.trakt.tv/search/imdb/${encodeURIComponent(imdbId)}?extended=full`,
+    {
+      headers: {
+        "Content-Type": "application/json",
+        "trakt-api-version": "2",
+        "trakt-api-key": clientId,
+      },
+      signal: AbortSignal.timeout(10_000),
+      cache: "no-store",
+    },
+  );
+  if (res.status === 401 || res.status === 403) throw new ProviderError("unauthorized");
+  if (res.status === 404) throw new ProviderError("not_found");
+  if (res.status === 429) throw new ProviderError("rate_limited");
+  if (!res.ok) throw new ProviderError("unavailable");
+  const rows = (await res.json()) as TraktImagesRow[];
+  for (const row of rows) {
+    const obj = row.movie ?? row.show;
+    const poster = pickBestTraktPoster(obj?.images?.poster);
+    if (poster) return poster;
+  }
+  return undefined;
+}
