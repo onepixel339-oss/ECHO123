@@ -4,6 +4,21 @@
  * Modes (spec 7.5): closest match, because-you-liked, adjacent discovery,
  * explore something new, explore-island. Every recommendation carries the
  * features that actually produced the match (no fake precision).
+ *
+ * Signed taste calibration (recommendation quality 01): the closest-match
+ * score responds to negative as well as positive taste evidence. Liked
+ * features add; disliked features subtract, damped so a single dislike can
+ * never disqualify an otherwise strong candidate (several positive signals
+ * outweigh an isolated negative one). Because/island keep pure
+ * anchor-similarity semantics; adjacent inherits the signed base; explore
+ * keeps its maximum-novelty contract.
+ *
+ * Type-gated closest eligibility (recommendation quality 01.1): type
+ * features (type:<mediaType>) are a gentle ranking tilt only.
+ * Closest-shelf eligibility additionally requires positive content
+ * affinity — genre/tag/creator/studio evidence — to clear the shelf
+ * floor on its own, so accumulated type evidence can never qualify a
+ * candidate that matches none of the user's liked content features.
  */
 
 import type {
@@ -66,24 +81,79 @@ function profileScoreOf(profile: TasteProfile, key: string): number {
   return 0;
 }
 
-/** Closest-match score: sum of positive taste evidence on matching features,
- *  weighted by feature distinctiveness (IDF). */
+/** A disliked feature subtracts this fraction of what an equally-sized
+ *  liked feature would add. < 1 by design: one isolated dislike must not
+ *  disqualify an otherwise strong candidate, while accumulated negative
+ *  evidence across several features still demotes and eventually excludes.
+ *  At 0.35, roughly three units of disliked evidence are needed to cancel
+ *  one unit of liked evidence of the same distinctiveness. */
+const NEG_DAMPING = 0.35;
+
+/** Type features (type:<mediaType>) tilt ranking only gently. Positive
+ *  affinity for a medium contributes at 35% of a normal feature; negative
+ *  type evidence is muted to 15% so a run of poorly-rated titles in one
+ *  medium never buries cross-media discovery — the shelf-level round-robin
+ *  type mixing and the interest filters remain the diversity mechanisms.
+ *  Type evidence never counts towards closest-shelf eligibility (see
+ *  CLOSEST_FLOOR): it ranks eligible candidates, it does not qualify them. */
+const TYPE_POS_WEIGHT = 0.35;
+const TYPE_NEG_WEIGHT = 0.15;
+
+/** Closest-shelf eligibility floor (quality 01 calibration). A candidate
+ *  must clear this bar twice:
+ *  1. on the signed net score (negative evidence demotes below it), and
+ *  2. on positive content affinity — the sum of positive genre, tag,
+ *     creator and studio contributions alone.
+ *  Condition 2 restores the original meaning of the floor: before type
+ *  features existed, net > floor implied positive content evidence > floor
+ *  (penalties only subtract). Adding type features to the score broke that
+ *  implication — e.g. eight 5-star favourite anime accumulate ~0.236 of
+ *  type evidence (1.248 profile score × 0.54 IDF band × 0.35 weight),
+ *  which alone cleared 0.2 and let a zero-content-match anime candidate
+ *  onto the Closest shelf. With both conditions, type evidence can only
+ *  reorder and gently lift content-qualified candidates, never substitute
+ *  for an actual content match. */
+const CLOSEST_FLOOR = 0.2;
+
+/** Closest-match score: signed taste evidence on matching features,
+ *  weighted by feature distinctiveness (IDF).
+ *
+ *  Positive profile scores add exactly as before. Negative profile scores
+ *  (low ratings, disliked onboarding cards) now subtract, damped by
+ *  NEG_DAMPING. Missing metadata never matches a feature, so it can neither
+ *  add nor subtract. The net score can go negative.
+ *
+ *  Also returns `contentAffinity`: the sum of POSITIVE genre, tag, creator
+ *  and studio contributions (type contributions excluded). The closest
+ *  shelf uses it as its eligibility measure of genuine content match (see
+ *  CLOSEST_FLOOR). Negative evidence is deliberately NOT part of it:
+ *  demotion stays the job of the signed net score, so dislikes demote and
+ *  can sink a candidate below the floor without ever becoming a hard
+ *  per-feature exclusion. */
 function closestMatchScore(
   item: MediaItem,
   profile: TasteProfile,
   simOpts: SimilarityOptions,
-): ScoredItem {
+): ScoredItem & { contentAffinity: number } {
   const contributions: { key: string; kind: string; value: string; contribution: number }[] = [];
   let total = 0;
+  let contentAffinity = 0;
 
-  const consider = (kind: "genre" | "tag" | "creator" | "studio" | "type", values: string[]) => {
+  const consider = (
+    kind: "genre" | "tag" | "creator" | "studio" | "type",
+    values: string[],
+    posWeight = 1,
+    negWeight = NEG_DAMPING,
+  ) => {
     for (const v of values) {
       const key = featureKey(kind, v);
       const ps = profileScoreOf(profile, key);
-      if (ps <= 0.05) continue;
+      if (Math.abs(ps) <= 0.05) continue; // dead zone (symmetric)
       const idf = simOpts.idf.get(key) ?? 0.35;
-      const contribution = ps * (0.5 + 0.5 * idf);
+      const contribution = ps * (0.5 + 0.5 * idf) * (ps > 0 ? posWeight : negWeight);
       total += contribution;
+      // positive content evidence (not type) is what qualifies for closest
+      if (kind !== "type" && contribution > 0) contentAffinity += contribution;
       contributions.push({ key, kind, value: v, contribution });
     }
   };
@@ -91,14 +161,22 @@ function closestMatchScore(
   consider("tag", item.tags);
   consider("creator", item.creators ?? []);
   consider("studio", item.studios ?? []);
+  consider("type", [item.mediaType], TYPE_POS_WEIGHT, TYPE_NEG_WEIGHT);
 
   contributions.sort((a, b) => b.contribution - a.contribution);
   const reasonData: RecReasonData[] = [];
-  if (contributions.length) {
-    reasonData.push({ key: "tasteMatch", values: contributions.slice(0, 2).map((c) => c.value) });
+  // the tasteMatch chip stays honest: only liked content features the
+  // user actually matched on. A media-type slug ("anime") is a category,
+  // not a taste, and since type evidence no longer qualifies a candidate
+  // for this shelf it must not be presented as the taste match either.
+  const positiveValues = contributions
+    .filter((c) => c.contribution > 0 && c.kind !== "type")
+    .slice(0, 2)
+    .map((c) => c.value);
+  if (positiveValues.length) {
+    reasonData.push({ key: "tasteMatch", values: positiveValues });
   }
-  // count of highly-rated titles sharing a feature
-  return { item, score: total, reasonData };
+  return { item, score: total, reasonData, contentAffinity };
 }
 
 function dedupeAndCap(list: ScoredItem[], mode: RecMode, max: number): Recommendation[] {
@@ -172,7 +250,11 @@ export function recommendClosest(opts: RecommendOptions, limit?: number): Recomm
   const pool = baseEligible(opts, libraryLocalIds);
   const scored = pool
     .map((item) => closestMatchScore(item, opts.profile, opts.simOptions))
-    .filter((s) => s.score > 0.2)
+    // double eligibility gate (CLOSEST_FLOOR): the signed net score must
+    // clear the floor AND positive content affinity (genre/tag/creator/
+    // studio; type excluded) must clear it independently — type evidence
+    // ranks eligible candidates, it never qualifies them
+    .filter((s) => s.score > CLOSEST_FLOOR && s.contentAffinity > CLOSEST_FLOOR)
     .sort((a, b) => b.score - a.score || (a.item.localId < b.item.localId ? -1 : 1));
   const top = dedupeAndCap(scored, "closest", max);
   // normalize for display 0..1
@@ -212,7 +294,15 @@ export function recommendAdjacent(
   const max = limit ?? opts.maxShelf ?? 12;
   const libraryLocalIds = new Set(opts.entries.map((e) => e.mediaLocalId));
   const pool = baseEligible(opts, libraryLocalIds);
-  const known = new Set(opts.profile.features.filter((f) => f.score > 0.3).map((f) => f.key));
+  // "known" = features the user has an opinion on. Established likes keep
+  // the 0.3 bar; ANY expressed dislike beyond the scoring dead zone counts —
+  // a disliked feature is never "new to you", no matter how weak the single
+  // signal, so it must not be sold as novelty on the adjacent shelf.
+  const known = new Set(
+    opts.profile.features
+      .filter((f) => f.score > 0.3 || f.score < -0.05)
+      .map((f) => f.key),
+  );
   const scored: (ScoredItem & { novelCount: number })[] = pool.map((item) => {
     const base = closestMatchScore(item, opts.profile, opts.simOptions);
     const features = [
