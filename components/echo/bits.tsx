@@ -56,7 +56,7 @@ export function RatingStars({
     );
   }
   return (
-    <div className="inline-flex items-center gap-1" role="radiogroup" aria-label={ariaLabel ?? t("rating.label")}>
+    <div className="inline-flex items-center gap-1.5" role="radiogroup" aria-label={ariaLabel ?? t("rating.label")}>
       {stars.map((s) => (
         <button
           key={s}
@@ -66,7 +66,9 @@ export function RatingStars({
           aria-label={`${s}`}
           onClick={() => onChange(value === s ? s : s)} // always set; clearing handled elsewhere
           className={cn(
-            "rounded-md p-0.5 transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring",
+            // generous hit area for a touch target — the star glyph stays small
+            "rounded-md transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring",
+            size === "sm" ? "p-1" : "p-1.5",
             s <= (value ?? 0) ? "text-echo-warning" : "text-muted-foreground/40",
           )}
         >

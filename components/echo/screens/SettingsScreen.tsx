@@ -437,11 +437,21 @@ export function SettingsScreen() {
                   enabled ? "border-echo-teal/30 bg-echo-teal/5" : "border-border bg-secondary/40",
                 )}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <p className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-foreground">
+                {/* Mobile: the name/chips line and the Visit/Switch controls
+                    stack vertically — a single no-wrap row (name + nowrap
+                    chips + link + switch) measured ~441px min-content and
+                    its overflow expanded the mobile layout viewport, which
+                    knocked the fixed bottom nav off the screen (P0). */}
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-sm font-semibold text-foreground">
                     {entry.id === "rawg" && <Gamepad2 className="h-4 w-4 text-echo-teal" aria-hidden />}
                     {entry.name}
-                    <span className="echo-chip">{entry.serves.join(" / ")}</span>
+                    {/* the full serves list (e.g. Wikidata's seven categories)
+                        can out-wide a phone: let this one chip wrap — .echo-chip
+                        sets nowrap in unlayered CSS, so the override is inline */}
+                    <span className="echo-chip max-w-full" style={{ whiteSpace: "normal" }}>
+                      {entry.serves.join(" / ")}
+                    </span>
                     <span
                       className={cn(
                         "echo-chip",
@@ -454,12 +464,12 @@ export function SettingsScreen() {
                       {t(`settings.sources.status.${entry.licenseStatus}`)}
                     </span>
                   </p>
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-3 self-start sm:self-auto">
                     <a
                       href={entry.termsUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs text-echo-accent hover:underline"
+                      className="inline-flex items-center gap-1 py-1 text-xs text-echo-accent hover:underline"
                     >
                       {t("settings.sources.visit")}
                       <ExternalLink className="h-3 w-3" aria-hidden />

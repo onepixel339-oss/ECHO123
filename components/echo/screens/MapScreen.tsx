@@ -234,7 +234,7 @@ export function MapScreen() {
           />
           {search && (
             <button
-              className="absolute end-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-muted-foreground hover:text-foreground"
               onClick={() => setSearch("")}
               aria-label={t("app.close")}
             >
@@ -243,9 +243,10 @@ export function MapScreen() {
           )}
         </div>
 
-        {/* type filters — segmented */}
+        {/* type filters — segmented (icon-only below sm; taller targets so
+            the seven-way filter stays tappable on phones) */}
         <div
-          className="flex flex-wrap items-center gap-0.5 rounded-lg border border-border bg-card p-0.5"
+          className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card p-1"
           role="group"
           aria-label={t("map.filter.type")}
         >
@@ -261,9 +262,9 @@ export function MapScreen() {
                 setFilters((f) => ({ ...f, types: next }));
               }}
               aria-label={t(`media.${type}`)}
-              className="h-7 gap-1 px-2.5 text-xs data-[state=on]:bg-secondary"
+              className="h-8 gap-1 px-2.5 text-xs data-[state=on]:bg-secondary"
             >
-              <MediaTypeIcon type={type} className="h-3.5 w-3.5" />
+              <MediaTypeIcon type={type} className="h-4 w-4" />
               <span className="hidden sm:inline">{t(`media.${type}`)}</span>
             </Toggle>
           ))}

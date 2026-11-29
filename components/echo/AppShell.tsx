@@ -1,6 +1,14 @@
 /**
- * ECHO — app shell: responsive navigation (side on desktop, bottom on
- * mobile), demo banner, offline pill, overlays (details drawer, add dialog).
+ * ECHO — app shell: responsive navigation (side on large screens, bottom on
+ * phones and tablets), demo banner, offline pill, overlays (details drawer,
+ * add dialog).
+ *
+ * The shell switches at `lg` (1024px): below it, phones AND tablets keep the
+ * mobile header + bottom navigation (a 768px tablet would otherwise be left
+ * with a cramped content column next to the w-56 sidebar); from `lg` up, the
+ * sidebar takes over. The same `lg` breakpoint is applied to the mobile
+ * header, the desktop sidebar, the bottom navigation and the main content
+ * spacing so exactly one chrome is ever visible.
  */
 
 "use client";
@@ -61,13 +69,13 @@ function DemoBanner() {
         </span>
         <span className="flex shrink-0 items-center gap-2">
           <button
-            className="rounded-md border border-border px-3 py-1.5 font-medium text-foreground transition hover:bg-secondary"
+            className="rounded-md border border-border px-3 py-2 font-medium text-foreground transition hover:bg-secondary"
             onClick={() => void exitDemo(true)}
           >
             {t("demo.keep")}
           </button>
           <button
-            className="rounded-md border border-echo-gold/50 px-3 py-1.5 font-medium text-echo-gold transition hover:bg-echo-gold/10"
+            className="rounded-md border border-echo-gold/50 px-3 py-2 font-medium text-echo-gold transition hover:bg-echo-gold/10"
             onClick={() => void exitDemo(false)}
           >
             {t("demo.exit")}
@@ -106,7 +114,7 @@ export function AppShell() {
   return (
     <div className={cn("echo-paper min-h-screen", ready && "echo-rise")}>
       {/* mobile header */}
-      <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur-md md:hidden">
+      <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur-md lg:hidden">
         <div className="flex items-center gap-2.5 px-4 py-3">
           <EchoLogo size={24} className="text-echo-accent" />
           <span className="echo-display text-base font-bold tracking-[0.12em] text-foreground">
@@ -126,7 +134,7 @@ export function AppShell() {
         {/* desktop sidebar */}
         <nav
           aria-label="Primary"
-          className="sticky top-0 hidden h-screen w-56 shrink-0 flex-col gap-0.5 border-e border-border px-3 py-6 md:flex"
+          className="sticky top-0 hidden h-screen w-56 shrink-0 flex-col gap-0.5 border-e border-border px-3 py-6 lg:flex"
         >
           <div className="mb-6 flex items-center gap-2.5 px-2">
             <EchoLogo size={30} className="text-echo-accent" />
@@ -177,12 +185,12 @@ export function AppShell() {
         </nav>
 
         {/* main */}
-        <main id="main" className="min-w-0 flex-1 pb-24 md:pb-10">
+        <main id="main" className="min-w-0 flex-1 pb-24 lg:pb-10">
           {/* demo notice lives inside the content column so it never pushes
               the sticky sidebar below the fold */}
           <DemoBanner />
           {!bootOnboarding && (
-            <div className="hidden items-baseline gap-3 px-6 pt-6 md:flex">
+            <div className="hidden items-baseline gap-3 px-6 pt-6 lg:flex">
               <h1 className="echo-display text-2xl font-semibold text-foreground">
                 {t(`nav.${view}`)}
               </h1>
@@ -196,17 +204,17 @@ export function AppShell() {
       {/* mobile bottom nav */}
       <nav
         aria-label="Primary"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-background/85 backdrop-blur-md md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-background/85 backdrop-blur-md lg:hidden"
         style={{ paddingBottom: "max(env(safe-area-inset-bottom), 6px)" }}
       >
-        <div className="grid grid-cols-6">
+        <div className="grid grid-cols-5">
           {NAV.map(({ view: v, icon: Icon }) => (
             <button
               key={v}
               onClick={() => setView(v)}
               aria-current={view === v ? "page" : undefined}
               className={cn(
-                "flex min-h-[54px] flex-col items-center justify-center gap-1 text-[10px] font-medium transition",
+                "flex min-h-[56px] flex-col items-center justify-center gap-1 text-[11px] font-medium transition",
                 view === v ? "text-echo-accent" : "text-muted-foreground",
               )}
             >

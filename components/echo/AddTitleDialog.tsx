@@ -101,7 +101,7 @@ function ProviderStatusChip({ state }: { state: ProviderCallState }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] leading-tight",
+        "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] leading-tight",
         m.cls,
       )}
       title={`${state.label} — ${state.categories.map((c) => c).join(", ")}`}
@@ -253,9 +253,9 @@ function FilterBar({
     facets.subtypes.length > 1;
   if (!hasAny) return null;
   const selectCls =
-    "h-7 rounded-md border border-border bg-background px-1.5 text-[11px] text-foreground max-w-28";
+    "h-9 rounded-md border border-border bg-background px-2 text-xs text-foreground max-w-32";
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-2">
       {facets.years.length > 1 && (
         <select
           aria-label={t("fs.filter.year")}
@@ -312,7 +312,7 @@ function FilterBar({
         <Button
           variant="ghost"
           size="sm"
-          className="h-7 px-2 text-[11px]"
+          className="h-9 px-2.5 text-xs"
           onClick={() => setFilters({})}
         >
           <X className="me-1 h-3 w-3" aria-hidden />
@@ -518,15 +518,21 @@ export function AddTitleDialog() {
 
   return (
     <Dialog open={open} onOpenChange={(v) => (v ? setOpen(true) : closeDialog())}>
-      <DialogContent className="echo-card max-h-[88dvh] max-w-lg overflow-y-auto echo-scroll">
-        <DialogHeader>
+      {/* Responsive overlay: nearly full width on phones (safe margins),
+          wider on tablets, capped at a sensible maximum on laptops/desktops.
+          Height is viewport-aware (dvh) and NEVER exceeds the visible screen:
+          title/header, search and category filters stay pinned, the results
+          region scrolls on its own, and the manual-entry entry point stays
+          reachable at the bottom. */}
+      <DialogContent className="echo-card flex max-h-[calc(100dvh_-_1.5rem)] w-[calc(100vw_-_2rem)] flex-col overflow-hidden p-4 sm:max-h-[calc(100dvh_-_4rem)] sm:w-[calc(100vw_-_4rem)] sm:max-w-xl sm:p-6 md:max-w-2xl lg:max-w-4xl xl:max-w-5xl">
+        <DialogHeader className="shrink-0">
           <DialogTitle className="echo-display">{t("add.title")}</DialogTitle>
           <DialogDescription>{t("fs.liveNotice")}</DialogDescription>
         </DialogHeader>
 
         {!manualOpen ? (
           <>
-            <div className="relative">
+            <div className="relative shrink-0">
               <Search className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
               <Input
                 autoFocus
@@ -541,14 +547,16 @@ export function AddTitleDialog() {
               )}
             </div>
 
-            {/* category routing: All + the seven categories */}
-            <div className="flex flex-wrap gap-1" role="tablist" aria-label={t("add.searchPlaceholder")}>
+            {/* category routing: All + the seven categories (wraps naturally
+                at every width; pinned above the scrolling results; chips are
+                primary touch controls — comfortable height on phones) */}
+            <div className="flex shrink-0 flex-wrap gap-2" role="tablist" aria-label={t("add.searchPlaceholder")}>
               <button
                 role="tab"
                 aria-selected={category === "all"}
                 onClick={() => onCategoryChange("all")}
                 className={cn(
-                  "rounded-full border px-2.5 py-1 text-[11px] font-medium transition",
+                  "rounded-full border px-3 py-2 text-xs font-medium transition",
                   category === "all"
                     ? "border-echo-accent/60 bg-echo-accent/10 text-foreground"
                     : "border-border text-muted-foreground hover:text-foreground",
@@ -563,7 +571,7 @@ export function AddTitleDialog() {
                   aria-selected={category === mt}
                   onClick={() => onCategoryChange(mt)}
                   className={cn(
-                    "rounded-full border px-2.5 py-1 text-[11px] font-medium transition",
+                    "rounded-full border px-3 py-2 text-xs font-medium transition",
                     category === mt
                       ? "border-echo-accent/60 bg-echo-accent/10 text-foreground"
                       : "border-border text-muted-foreground hover:text-foreground",
@@ -574,9 +582,13 @@ export function AddTitleDialog() {
               ))}
             </div>
 
+            {/* independently scrollable results region: provider status,
+                notices, facet filters, the result list, pagination and source
+                attribution scroll here — never the whole dialog */}
+            <div className="echo-scroll min-h-0 flex-auto overflow-y-auto">
             {/* per-provider status (progressive) */}
             {liveProviders.length > 0 && (
-              <div className="flex flex-wrap gap-1.5" aria-live="polite">
+              <div className="flex flex-wrap gap-2" aria-live="polite">
                 {liveProviders.map((p) => (
                   <ProviderStatusChip key={`${p.id}-${p.categories.join()}`} state={p} />
                 ))}
@@ -693,15 +705,21 @@ export function AddTitleDialog() {
                 {answeredProviders.map((p) => p.label).join(" · ")}
               </p>
             )}
+            </div>
 
-            <Button variant="outline" onClick={() => setManualOpen(true)} className="gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setManualOpen(true)}
+              className="w-full shrink-0 gap-2 sm:w-auto"
+            >
               <PenLine className="h-4 w-4" aria-hidden />
               {t("add.manualFallback")}
             </Button>
           </>
         ) : (
-          <ManualEntryForm
-            onDone={(item) => {
+          <div className="echo-scroll min-h-0 flex-auto overflow-y-auto">
+            <ManualEntryForm
+              onDone={(item) => {
               void addTitle(item, { status: "planned" }).then(async (entry) => {
                 toast({ description: t("toast.added") });
                 closeDialog();
@@ -719,7 +737,8 @@ export function AddTitleDialog() {
               });
             }}
             onCancel={() => setManualOpen(false)}
-          />
+            />
+          </div>
         )}
       </DialogContent>
     </Dialog>
@@ -788,8 +807,8 @@ function ManualEntryForm({
           maxLength={120}
         />
       </div>
-      <div className="flex gap-3">
-        <div className="flex-1">
+      <div className="flex flex-col gap-3 sm:flex-row">
+        <div className="min-w-0 flex-1">
           <label htmlFor="m-type" className="text-xs font-medium text-muted-foreground">
             {t("manual.type")} *
           </label>
@@ -802,7 +821,7 @@ function ManualEntryForm({
                 aria-checked={type === mt}
                 onClick={() => setType(mt)}
                 className={cn(
-                  "flex-1 rounded-lg border px-2 py-2 text-xs font-medium transition",
+                  "flex-1 rounded-lg border px-2 py-2.5 text-xs font-medium transition",
                   type === mt
                     ? "border-echo-accent/60 bg-echo-accent/10 text-foreground"
                     : "border-border text-muted-foreground hover:text-foreground",
@@ -813,7 +832,7 @@ function ManualEntryForm({
             ))}
           </div>
         </div>
-        <div className="w-28">
+        <div className="w-full shrink-0 sm:w-28">
           <label htmlFor="m-year" className="text-xs font-medium text-muted-foreground">
             {t("manual.year")}
           </label>

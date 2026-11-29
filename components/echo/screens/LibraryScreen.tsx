@@ -93,8 +93,10 @@ export function LibraryScreen() {
 
   return (
     <div className="flex flex-col gap-4 px-4 pt-4 md:px-8">
-      {/* toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* toolbar — stacks into clean rows on phones (search, then the two
+          filters side by side, then the actions) and flows as one wrapping
+          row from md up; nothing ever forces horizontal scrolling */}
+      <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
         <div className="relative min-w-[150px] flex-1 md:max-w-xs">
           <Search className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <Input
@@ -106,7 +108,7 @@ export function LibraryScreen() {
           />
           {query && (
             <button
-              className="absolute end-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-muted-foreground hover:text-foreground"
               onClick={() => setQuery("")}
               aria-label={t("app.close")}
             >
@@ -114,28 +116,36 @@ export function LibraryScreen() {
             </button>
           )}
         </div>
-        <Select value={sort} onValueChange={(v) => setSort(v as SortKey)}>
-          <SelectTrigger className="h-9 w-[150px] bg-card text-xs" aria-label={t("library.sort.recent")}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="recent" className="text-xs">{t("library.sort.recent")}</SelectItem>
-            <SelectItem value="title" className="text-xs">{t("library.sort.title")}</SelectItem>
-            <SelectItem value="year" className="text-xs">{t("library.sort.year")}</SelectItem>
-            <SelectItem value="rating" className="text-xs">{t("library.sort.rating")}</SelectItem>
-          </SelectContent>
-        </Select>
-        <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as LibraryStatus | "all")}>
-          <SelectTrigger className="h-9 w-[140px] bg-card text-xs" aria-label={t("map.filter.status")}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all" className="text-xs">{t("app.all")}</SelectItem>
-            {STATUS_ORDER.map((s) => (
-              <SelectItem key={s} value={s} className="text-xs">{t(`status.${s}`)}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <div className="flex gap-2">
+          <Select value={sort} onValueChange={(v) => setSort(v as SortKey)}>
+            <SelectTrigger
+              className="h-9 min-w-0 flex-1 bg-card text-xs md:w-[150px] md:flex-none"
+              aria-label={t("library.sort.recent")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="recent" className="text-xs">{t("library.sort.recent")}</SelectItem>
+              <SelectItem value="title" className="text-xs">{t("library.sort.title")}</SelectItem>
+              <SelectItem value="year" className="text-xs">{t("library.sort.year")}</SelectItem>
+              <SelectItem value="rating" className="text-xs">{t("library.sort.rating")}</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as LibraryStatus | "all")}>
+            <SelectTrigger
+              className="h-9 min-w-0 flex-1 bg-card text-xs md:w-[140px] md:flex-none"
+              aria-label={t("map.filter.status")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all" className="text-xs">{t("app.all")}</SelectItem>
+              {STATUS_ORDER.map((s) => (
+                <SelectItem key={s} value={s} className="text-xs">{t(`status.${s}`)}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <div className="ms-auto flex gap-1.5">
           <Button
             size="sm"
@@ -143,6 +153,7 @@ export function LibraryScreen() {
             className="h-9 gap-1.5"
             disabled={syncing || entries.length === 0}
             title={t("library.sync.sub")}
+            aria-label={t("library.sync")}
             onClick={() => {
               setSyncing(true);
               toast({ description: t("toast.syncing") });
@@ -162,7 +173,12 @@ export function LibraryScreen() {
             )}
             <span className="hidden sm:inline">{t("library.sync")}</span>
           </Button>
-          <Button size="sm" className="h-9 gap-1.5" onClick={() => setAddDialog(true)}>
+          <Button
+            size="sm"
+            className="h-9 gap-1.5"
+            aria-label={t("library.add")}
+            onClick={() => setAddDialog(true)}
+          >
             <Plus className="h-4 w-4" aria-hidden />
             <span className="hidden sm:inline">{t("library.add")}</span>
           </Button>
@@ -180,14 +196,14 @@ export function LibraryScreen() {
               <button
                 key={s}
                 onClick={() => applyBulk(s)}
-                className="rounded-md border border-border bg-background/60 px-2.5 py-1 text-[11px] text-foreground transition hover:border-echo-accent/50"
+                className="rounded-md border border-border bg-background/60 px-3 py-1.5 text-xs text-foreground transition hover:border-echo-accent/50"
               >
                 {t(`status.${s}`)}
               </button>
             ))}
             <button
               onClick={() => setSelection(new Set())}
-              className="rounded-md border border-border px-2.5 py-1 text-[11px] text-muted-foreground hover:text-foreground"
+              className="rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground"
             >
               {t("app.cancel")}
             </button>
@@ -231,7 +247,7 @@ export function LibraryScreen() {
                 >
                   <button
                     onClick={() => toggleSelect(entry.id)}
-                    className="ms-1 shrink-0 text-muted-foreground transition hover:text-echo-accent"
+                    className="ms-1 shrink-0 self-center rounded-md p-1.5 text-muted-foreground transition hover:text-echo-accent"
                     aria-label={t("library.selected", { n: isSel ? 1 : 0 })}
                     aria-pressed={isSel}
                   >
@@ -285,7 +301,7 @@ export function LibraryScreen() {
                   </button>
                   <button
                     onClick={() => setConfirmRemove(entry)}
-                    className="shrink-0 rounded-lg p-1.5 text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive"
+                    className="shrink-0 self-center rounded-lg p-2 text-muted-foreground transition hover:bg-destructive/10 hover:text-destructive"
                     aria-label={t("library.remove")}
                   >
                     <Trash2 className="h-4 w-4" aria-hidden />

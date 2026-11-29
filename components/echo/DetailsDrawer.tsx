@@ -195,11 +195,17 @@ export function DetailsDrawer() {
 
   return (
     <Sheet open={Boolean(selectedId)} onOpenChange={(open) => !open && select(null)}>
+      {/* Responsive drawer: bottom sheet on phones (comfortable height,
+          safe-area aware), a side drawer from tablet up — wider at each step
+          with a sensible maximum. The body scrolls in an inner region so the
+          Close control stays pinned and reachable however long the content. */}
       <SheetContent
         side={isMobile ? "bottom" : "right"}
         className={cn(
-          "echo-card overflow-y-auto echo-scroll p-0",
-          isMobile ? "inset-x-0 bottom-0 max-h-[88dvh] rounded-t-2xl" : "w-full sm:max-w-md",
+          "echo-card overflow-hidden p-0",
+          isMobile
+            ? "max-h-[92dvh] rounded-t-2xl pb-[env(safe-area-inset-bottom)]"
+            : "w-full sm:max-w-md md:max-w-lg lg:max-w-xl xl:max-w-2xl",
         )}
       >
         <SheetHeader className="sr-only">
@@ -207,10 +213,12 @@ export function DetailsDrawer() {
           <SheetDescription>{synopsis ?? title}</SheetDescription>
         </SheetHeader>
 
+        <div className="echo-scroll min-h-0 flex-auto overflow-y-auto">
         <div className="flex gap-4 p-5 pb-3">
           <PosterTile item={item} width={96} height={144} className="shrink-0 shadow-lg" />
           <div className="min-w-0 flex-1">
-            <h2 className="text-lg font-semibold leading-tight text-foreground">{title}</h2>
+            {/* pe-9 keeps long titles clear of the floating Close control */}
+            <h2 className="pe-9 text-lg font-semibold leading-tight text-foreground">{title}</h2>
             {(machineTitleAr || originalNameLine) && (
               <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                 {machineTitleAr && (
@@ -316,8 +324,8 @@ export function DetailsDrawer() {
         <div className="mx-5 mb-3 rounded-xl border border-border bg-secondary/40 p-4">
           {entry ? (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <label htmlFor="status-select" className="text-xs font-medium text-muted-foreground">
                     {t("details.status")}
                   </label>
@@ -325,7 +333,7 @@ export function DetailsDrawer() {
                     value={entry.status}
                     onValueChange={(v) => void updateEntry(entry.id, { status: v as LibraryStatus })}
                   >
-                    <SelectTrigger id="status-select" className="h-8 w-36 text-xs">
+                    <SelectTrigger id="status-select" className="h-9 w-36 text-xs">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -340,7 +348,7 @@ export function DetailsDrawer() {
                 <button
                   onClick={() => void updateEntry(entry.id, { isFavourite: !entry.isFavourite })}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition",
+                    "inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition",
                     entry.isFavourite
                       ? "border-echo-accent/50 bg-echo-accent/10 text-echo-accent"
                       : "border-border text-muted-foreground hover:text-foreground",
@@ -570,6 +578,7 @@ export function DetailsDrawer() {
               </a>
             )}
           </div>
+        </div>
         </div>
       </SheetContent>
     </Sheet>

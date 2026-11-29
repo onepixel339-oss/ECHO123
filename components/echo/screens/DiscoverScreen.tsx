@@ -763,11 +763,11 @@ function RecCard({
             </li>
           ))}
         </ul>
-        <div className="mt-auto flex flex-wrap gap-1 pt-1.5">
-          <ActionBtn label={t("discover.addPlanned")} onClick={onPlanned} icon={<Plus className="h-3 w-3" />} primary />
-          <ActionBtn label={t("discover.interested")} onClick={onInterested} icon={<ThumbsUp className="h-3 w-3" />} />
-          <ActionBtn label={t("discover.notForMe")} onClick={onNotForMe} icon={<ThumbsDown className="h-3 w-3" />} />
-          <ActionBtn label={t("discover.alreadyWatched")} onClick={onWatched} icon={<Check className="h-3 w-3" />} />
+        <div className="mt-auto flex flex-wrap gap-1.5 pt-1.5">
+          <ActionBtn label={t("discover.addPlanned")} onClick={onPlanned} icon={<Plus className="h-3.5 w-3.5" />} primary />
+          <ActionBtn label={t("discover.interested")} onClick={onInterested} icon={<ThumbsUp className="h-3.5 w-3.5" />} />
+          <ActionBtn label={t("discover.notForMe")} onClick={onNotForMe} icon={<ThumbsDown className="h-3.5 w-3.5" />} />
+          <ActionBtn label={t("discover.alreadyWatched")} onClick={onWatched} icon={<Check className="h-3.5 w-3.5" />} />
         </div>
       </div>
       {inLibrary && (
@@ -794,7 +794,7 @@ function ActionBtn({
       title={label}
       aria-label={label}
       className={cn(
-        "inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[10px] font-medium transition",
+        "inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition",
         primary
           ? "border-echo-accent/50 bg-echo-accent/10 text-foreground hover:bg-echo-accent/20"
           : "border-border text-muted-foreground hover:text-foreground",

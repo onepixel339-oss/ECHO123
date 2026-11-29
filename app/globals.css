@@ -215,10 +215,20 @@
   html {
     color-scheme: dark;
     scrollbar-color: var(--ink-2) transparent;
+    /* Mobile safety net: any content that is accidentally wider than the
+       screen must never expand the layout viewport — an expanded viewport
+       docks `position: fixed` chrome (the bottom nav) outside the visible
+       area and enables sideways page scrolling. `clip` (not `hidden`)
+       forbids x-scrolling without creating a scroll container, so sticky
+       sidebars/headers keep working. Intentional horizontal scrolling
+       lives inside bounded components (shelves, the catalog table) and
+       is unaffected. */
+    overflow-x: clip;
   }
   body {
     @apply bg-background text-foreground;
     font-family: var(--font-latin), var(--font-arabic), ui-sans-serif, system-ui, sans-serif;
+    overflow-x: clip;
   }
   ::selection {
     background: color-mix(in srgb, var(--echo-accent) 30%, transparent);

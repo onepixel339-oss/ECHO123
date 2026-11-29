@@ -93,12 +93,14 @@ export function TasteScreen() {
 
   return (
     <div className="flex flex-col gap-5 px-4 pt-4 pb-6 md:px-8">
-      {/* header card */}
+      {/* header card — on phones the confidence badge and the share action
+          wrap onto their own row: a single unwrapped group measured wider
+          than 320px and clipped the share button off-screen */}
       <section className="echo-card rounded-xl p-5" aria-label={t("taste.title")}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <Dna className="h-8 w-8 text-echo-teal" aria-hidden />
-            <div>
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-center gap-3">
+            <Dna className="h-8 w-8 shrink-0 text-echo-teal" aria-hidden />
+            <div className="min-w-0">
               <h2 className="echo-display text-lg font-semibold">{t("taste.title")}</h2>
               <p className="text-xs text-muted-foreground">
                 {profile.ratedCount === 1
@@ -107,7 +109,7 @@ export function TasteScreen() {
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Badge
               className={cn(
                 "gap-1.5",
