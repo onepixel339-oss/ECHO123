@@ -19,6 +19,9 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   TRAKT_CACHE_TTL_MS,
   normalizeTraktResults,
+  traktApiHeaders,
+  traktFailureDiagnostics,
+  traktUpstreamError,
   traktUpstreamSearch,
   type TraktSearchRow,
 } from "@/lib/echo/providers/trakt";
@@ -66,23 +69,31 @@ export async function GET(req: NextRequest) {
       const res = await fetch(
         `https://api.trakt.tv/search/trakt/${m[2]}?type=${detailsType === "series" ? "show" : "movie"}`,
         {
-          headers: {
-            "Content-Type": "application/json",
-            "trakt-api-version": "2",
-            "trakt-api-key": clientId,
-          },
+          headers: traktApiHeaders(clientId), // the SAME four headers as every other Trakt call
           signal: AbortSignal.timeout(10_000),
           cache: "no-store",
         },
       );
-      if (!res.ok) return NextResponse.json({ configured: true, results: [] });
+      if (!res.ok) {
+        // upstream failure — safe diagnostics preserve the status instead of
+        // silently returning an empty result set (no credentials, no bodies)
+        return NextResponse.json({
+          configured: true,
+          results: [],
+          ...traktFailureDiagnostics(traktUpstreamError(res)),
+        });
+      }
       const rows = (await res.json()) as TraktSearchRow[];
       return NextResponse.json(
         { configured: true, results: normalizeTraktResults(rows, detailsType, 1) },
         { headers: { "Cache-Control": "no-store" } },
       );
-    } catch {
-      return NextResponse.json({ configured: true, results: [] });
+    } catch (err) {
+      return NextResponse.json({
+        configured: true,
+        results: [],
+        ...traktFailureDiagnostics(err),
+      });
     }
   }
 
@@ -99,14 +110,11 @@ export async function GET(req: NextRequest) {
     if (results.length) cache.set(key, payload);
     return NextResponse.json(payload, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
-    const code =
-      err instanceof Error && "code" in err ? String((err as { code?: string }).code) : "unavailable";
+    // upstream failure — safe diagnostics preserve the actual status and
+    // distinguish 401 (OAuth-level) from 403 (key/app forbidden or edge
+    // block) instead of collapsing everything to "unavailable"
     return NextResponse.json(
-      {
-        configured: true,
-        results: [],
-        error: code === "rate_limited" ? "rate_limited" : "unavailable",
-      },
+      { configured: true, results: [], ...traktFailureDiagnostics(err) },
       { status: 200 },
     );
   }

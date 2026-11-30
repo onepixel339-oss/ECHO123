@@ -24,6 +24,7 @@ import { formatForType } from "../types";
 import {
   ProviderError,
   fetchJson,
+  parseRetryAfterMs,
   type CatalogueProvider,
   type ProviderSearchResult,
   type SearchFilters,
@@ -232,6 +233,110 @@ export class TraktProvider implements CatalogueProvider {
 
 /* ---------------------- server-side helpers (proxy route) ---------------------- */
 
+/** User-Agent ECHO identifies itself with on EVERY Trakt API request.
+ *
+ *  api.trakt.tv sits behind Cloudflare bot protection. A request WITHOUT a
+ *  User-Agent — which is exactly what a plain Cloudflare Workers `fetch()`
+ *  sends, since the Workers runtime adds none — is rejected at the edge
+ *  with a 403 HTML block page before it ever reaches the Trakt application
+ *  (verified 2026-11-29: UA-less request + key → 403 text/html Cloudflare
+ *  block; same request with this UA → passes the edge and is answered by
+ *  the Trakt app itself). Local runtimes mask this: bun/Chrome add their
+ *  own User-Agent automatically, which is why the same code passed local
+ *  tests while Production failed with a collapsed "unauthorized".
+ *
+ *  The version segment must track package.json (kept honest by
+ *  scripts/version-check.ts); the URL lets Trakt identify/allowlist the app. */
+export const TRAKT_USER_AGENT = "ECHO/1.3.0 (https://echo.onepixel339.workers.dev)";
+
+/** The exact header set every ECHO → api.trakt.tv request carries
+ *  (Content-Type, API version, server-side client_id, User-Agent).
+ *  Single source of truth for the proxy route, the artwork route and the
+ *  verification script — no call site builds its own headers. */
+export function traktApiHeaders(clientId: string): Record<string, string> {
+  return {
+    "Content-Type": "application/json",
+    "trakt-api-version": "2",
+    "trakt-api-key": clientId,
+    "User-Agent": TRAKT_USER_AGENT,
+  };
+}
+
+/** Safe per-request failure diagnostics for the proxy responses: the
+ *  preserved upstream status, a semantic errorCode, and the upstream
+ *  correlation id when available. NEVER includes the client id, auth
+ *  headers, or upstream response bodies. */
+export interface TraktFailureDiagnostics {
+  /** legacy vocabulary (client adapter): unauthorized | forbidden | rate_limited | unavailable */
+  error: string;
+  /** semantic cause: oauth_required (401) | invalid_key (403 app) |
+   *  edge_blocked (403 CDN/WAF) | rate_limited (429) | unavailable */
+  errorCode: string;
+  /** actual upstream HTTP status, when the failure came from a response */
+  upstreamStatus?: number;
+  /** upstream correlation id (x-request-id / cf-ray), when present */
+  requestId?: string;
+  /** upstream Retry-After hint in ms, when the upstream sent one */
+  retryAfterMs?: number;
+}
+
+/** Map an api.trakt.tv Response to a typed ProviderError that PRESERVES the
+ *  upstream status. 401 and 403 are NOT collapsed: 401 is OAuth-level
+ *  ("unauthorized"), 403 is "forbidden" — split further by
+ *  traktFailureDiagnostics() into a Cloudflare edge block (HTML block page)
+ *  vs the Trakt app itself rejecting the key/app. Exported for the proxy
+ *  route's inline details fetch, which shares the same mapping. */
+export function traktUpstreamError(res: Response): ProviderError {
+  const requestId = res.headers.get("x-request-id") ?? res.headers.get("cf-ray") ?? undefined;
+  const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+  const edgeBlocked = res.status === 403 && contentType.includes("text/html");
+  let code: ProviderError["code"];
+  if (res.status === 401) code = "unauthorized";
+  else if (res.status === 403) code = "forbidden";
+  else if (res.status === 429) code = "rate_limited";
+  else code = "unavailable";
+  const err = new ProviderError(
+    code,
+    `${code} (upstream HTTP ${res.status}${edgeBlocked ? ", blocked at the CDN edge" : ""})`,
+    code === "rate_limited" ? parseRetryAfterMs(res.headers.get("retry-after")) : undefined,
+  );
+  err.upstreamStatus = res.status;
+  err.upstreamRequestId = requestId;
+  err.upstreamEdgeBlocked = edgeBlocked;
+  return err;
+}
+
+/** Safe diagnostics envelope for a caught Trakt upstream error — spread into
+ *  a proxy JSON response. Works for any thrown value; unknown failures map
+ *  to errorCode "unavailable" with no invented fields. */
+export function traktFailureDiagnostics(err: unknown): TraktFailureDiagnostics {
+  if (err instanceof ProviderError) {
+    const errorCode =
+      err.code === "unauthorized"
+        ? "oauth_required"
+        : err.code === "forbidden"
+          ? err.upstreamEdgeBlocked
+            ? "edge_blocked"
+            : "invalid_key"
+          : err.code === "rate_limited"
+            ? "rate_limited"
+            : "unavailable";
+    return {
+      error: err.code,
+      errorCode,
+      ...(err.upstreamStatus !== undefined ? { upstreamStatus: err.upstreamStatus } : {}),
+      ...(err.upstreamRequestId ? { requestId: err.upstreamRequestId } : {}),
+      ...(err.retryAfterMs !== undefined ? { retryAfterMs: err.retryAfterMs } : {}),
+    };
+  }
+  // network / timeout / unexpected — no upstream status to report
+  const code = (err as { code?: string })?.code;
+  if (code === "rate_limited") {
+    return { error: "rate_limited", errorCode: "rate_limited" };
+  }
+  return { error: "unavailable", errorCode: "unavailable" };
+}
+
 /** Search upstream Trakt with a deployment-provided client_id.
  *  Server-only: the key never reaches client JavaScript. */
 export async function traktUpstreamSearch(
@@ -246,18 +351,14 @@ export async function traktUpstreamSearch(
     `https://api.trakt.tv/search/${endpoint}?query=${encodeURIComponent(query)}&limit=${Math.min(20, limit)}` +
       `${page > 1 ? `&page=${page}` : ""}`,
     {
-      headers: {
-        "Content-Type": "application/json",
-        "trakt-api-version": "2",
-        "trakt-api-key": clientId,
-      },
+      headers: traktApiHeaders(clientId),
       signal: AbortSignal.timeout(10_000),
       cache: "no-store",
     },
   );
-  if (res.status === 401 || res.status === 403) throw new ProviderError("unauthorized");
-  if (res.status === 429) throw new ProviderError("rate_limited");
-  if (!res.ok) throw new ProviderError("unavailable");
+  if (res.status === 401 || res.status === 403 || res.status === 429 || !res.ok) {
+    throw traktUpstreamError(res);
+  }
   return (await res.json()) as TraktSearchRow[];
 }
 
@@ -349,19 +450,15 @@ export async function traktUpstreamPosterUrl(
   const res = await fetch(
     `https://api.trakt.tv/${kind}s/${encodeURIComponent(traktId)}?extended=full`,
     {
-      headers: {
-        "Content-Type": "application/json",
-        "trakt-api-version": "2",
-        "trakt-api-key": clientId,
-      },
+      headers: traktApiHeaders(clientId),
       signal: AbortSignal.timeout(10_000),
       cache: "no-store",
     },
   );
-  if (res.status === 401 || res.status === 403) throw new ProviderError("unauthorized");
   if (res.status === 404) throw new ProviderError("not_found");
-  if (res.status === 429) throw new ProviderError("rate_limited");
-  if (!res.ok) throw new ProviderError("unavailable");
+  if (res.status === 401 || res.status === 403 || res.status === 429 || !res.ok) {
+    throw traktUpstreamError(res);
+  }
   const obj = (await res.json()) as TraktImagesMediaObject;
   return pickBestTraktPoster(obj?.images?.poster);
 }
@@ -378,19 +475,15 @@ export async function traktUpstreamPosterUrlByImdb(
   const res = await fetch(
     `https://api.trakt.tv/search/imdb/${encodeURIComponent(imdbId)}?extended=full`,
     {
-      headers: {
-        "Content-Type": "application/json",
-        "trakt-api-version": "2",
-        "trakt-api-key": clientId,
-      },
+      headers: traktApiHeaders(clientId),
       signal: AbortSignal.timeout(10_000),
       cache: "no-store",
     },
   );
-  if (res.status === 401 || res.status === 403) throw new ProviderError("unauthorized");
   if (res.status === 404) throw new ProviderError("not_found");
-  if (res.status === 429) throw new ProviderError("rate_limited");
-  if (!res.ok) throw new ProviderError("unavailable");
+  if (res.status === 401 || res.status === 403 || res.status === 429 || !res.ok) {
+    throw traktUpstreamError(res);
+  }
   const rows = (await res.json()) as TraktImagesRow[];
   for (const row of rows) {
     const obj = row.movie ?? row.show;

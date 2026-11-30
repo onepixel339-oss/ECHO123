@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { MediaItem } from "../types";
 import { setProviderToggles } from "../providers/registry";
 import {
+  TRAKT_USER_AGENT,
   normalizeTraktResults,
   pickBestTraktPoster,
   normalizeTraktImageUrl,
@@ -1786,5 +1787,263 @@ describe("final review: image cache budget honours the documented 48 MiB default
   test("non-numeric garbage keeps the documented default", () => {
     process.env.TRAKT_IMAGE_CACHE_MB = "not-a-number";
     expect(imageCacheBudgetBytes()).toBe(48 * MI);
+  });
+});
+
+/* --------------- production auth regression (Trakt diagnosis & fix) ---------------
+ *
+ * Root cause this block pins: api.trakt.tv is Cloudflare-fronted and rejects
+ * requests WITHOUT a User-Agent (exactly what a Cloudflare Workers fetch()
+ * sends) with a 403 HTML edge block — while local runtimes silently add their
+ * own UA, masking the Production failure. Every ECHO upstream call must now
+ * carry the four shared headers, and upstream 401/403/429/5xx must surface
+ * SAFE diagnostics (preserved status + semantic errorCode + request id)
+ * instead of one collapsed "unauthorized".
+ */
+
+describe("Trakt production authentication: headers + failure diagnostics", () => {
+  /** The exact production test URL shape: /search/imdb/tt1375666?extended=full */
+  const walterPoster = "walter-r2.trakt.tv/images/movies/000/000/922/posters/medium/5aab754f58.jpg.webp";
+
+  let ipCounter = 900;
+  function requestFor(id: string, format?: "json"): NextRequest {
+    ipCounter += 1;
+    const url = `http://localhost:3100/api/echo/providers/trakt/artwork?id=${encodeURIComponent(id)}${format ? `&format=${format}` : ""}`;
+    return new NextRequest(url, { headers: { "x-forwarded-for": `10.88.0.${ipCounter % 250}` } });
+  }
+
+  /** Upstream api.trakt.tv answers with the given status/headers/body. */
+  function upstreamResponds(status: number, headers: Record<string, string> = {}): void {
+    fetchResponder = (url) => {
+      if (url.includes("api.trakt.tv/")) {
+        return new Response(JSON.stringify({ error: "probe" }), { status, headers });
+      }
+      return null;
+    };
+  }
+
+  beforeEach(() => {
+    traktImageCache.clear();
+    process.env.TRAKT_CLIENT_ID = "test-trakt-key";
+  });
+
+  test("every upstream metadata call carries ALL FOUR required headers (imdb path)", async () => {
+    fetchResponder = (url) => {
+      if (url.includes("api.trakt.tv/search/imdb/tt1375666")) {
+        return [{ type: "movie", movie: { title: "Inception", ids: { trakt: 922 }, images: { poster: [walterPoster] } } }];
+      }
+      return null;
+    };
+    const res = await traktArtworkGet(requestFor("imdb/tt1375666", "json"));
+    const body = (await res.json()) as { found?: boolean };
+    expect(body.found).toBe(true);
+    const upstream = fetchLog.find((c) => c.url.includes("api.trakt.tv/search/imdb/tt1375666"));
+    expect(upstream).toBeDefined();
+    expect(upstream!.url).toBe("https://api.trakt.tv/search/imdb/tt1375666?extended=full");
+    const headers = (upstream!.init?.headers ?? {}) as Record<string, string>;
+    expect(headers["Content-Type"]).toBe("application/json");
+    expect(headers["trakt-api-version"]).toBe("2");
+    expect(headers["trakt-api-key"]).toBe("test-trakt-key");
+    // THE production fix: an explicit User-Agent (Cloudflare edge-blocks
+    // UA-less requests; the Workers runtime adds none by itself)
+    expect(headers["User-Agent"]).toBe("ECHO/1.3.0 (https://echo.onepixel339.workers.dev)");
+    expect(headers["User-Agent"]).toBe(TRAKT_USER_AGENT);
+  });
+
+  test("every upstream metadata call carries ALL FOUR required headers (trakt id path)", async () => {
+    // 91919: an id no other test in this file touches — the module-level
+    // posterUrlCache survives across describes, so cached ids would never
+    // reach the upstream and the header assertions would see nothing
+    fetchResponder = (url) => {
+      if (url.includes("api.trakt.tv/movies/91919")) {
+        return { title: "Inception", ids: { trakt: 91919 }, images: { poster: [walterPoster] } };
+      }
+      return null;
+    };
+    const res = await traktArtworkGet(requestFor("movie/91919", "json"));
+    const body = (await res.json()) as { found?: boolean };
+    expect(body.found).toBe(true);
+    const upstream = fetchLog.find((c) => c.url.includes("api.trakt.tv/movies/91919"));
+    expect(upstream).toBeDefined();
+    expect(upstream!.url).toBe("https://api.trakt.tv/movies/91919?extended=full");
+    const headers = (upstream!.init?.headers ?? {}) as Record<string, string>;
+    expect(headers["Content-Type"]).toBe("application/json");
+    expect(headers["trakt-api-version"]).toBe("2");
+    expect(headers["trakt-api-key"]).toBe("test-trakt-key");
+    expect(headers["User-Agent"]).toBe(TRAKT_USER_AGENT);
+  });
+
+  test("image downloads also identify ECHO (User-Agent on the CDN fetch)", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    fetchResponder = (url) => {
+      if (url.includes("api.trakt.tv/movies/91921")) {
+        return { title: "Inception", ids: { trakt: 91921 }, images: { poster: [walterPoster] } };
+      }
+      if (url.startsWith("https://walter-r2.trakt.tv/")) {
+        return new Response(pngBytes as unknown as BodyInit, {
+          status: 200,
+          headers: { "Content-Type": "image/webp" },
+        });
+      }
+      return null;
+    };
+    const res = await traktArtworkGet(requestFor("movie/91921"));
+    expect(res.status).toBe(200);
+    const cdn = fetchLog.find((c) => c.url.startsWith("https://walter-r2.trakt.tv/"));
+    expect(cdn).toBeDefined();
+    const headers = (cdn!.init?.headers ?? {}) as Record<string, string>;
+    expect(headers["Accept"]).toBe("image/*");
+    expect(headers["User-Agent"]).toBe(TRAKT_USER_AGENT);
+  });
+
+  test("upstream 401 stays 401: error unauthorized + errorCode oauth_required + request id", async () => {
+    upstreamResponds(401, { "x-request-id": "trakt-401-probe" });
+    const res = await traktArtworkGet(requestFor("imdb/tt0999999", "json"));
+    const body = (await res.json()) as {
+      found?: boolean;
+      error?: string;
+      errorCode?: string;
+      upstreamStatus?: number;
+      requestId?: string;
+    };
+    expect(body.found).toBe(false);
+    expect(body.error).toBe("unauthorized");
+    expect(body.errorCode).toBe("oauth_required");
+    expect(body.upstreamStatus).toBe(401);
+    expect(body.requestId).toBe("trakt-401-probe");
+    // safe diagnostics only — the client id must never appear in a response
+    expect(JSON.stringify(body)).not.toContain("test-trakt-key");
+  });
+
+  test("upstream 403 from the Trakt app: forbidden + errorCode invalid_key (NOT collapsed into unauthorized)", async () => {
+    upstreamResponds(403, {
+      "content-type": "text/plain;charset=UTF-8",
+      "cf-ray": "a62be8043f4dbd83-HKG",
+    });
+    const res = await traktArtworkGet(requestFor("imdb/tt0999999", "json"));
+    const body = (await res.json()) as {
+      found?: boolean;
+      error?: string;
+      errorCode?: string;
+      upstreamStatus?: number;
+      requestId?: string;
+    };
+    expect(body.found).toBe(false);
+    expect(body.error).toBe("forbidden"); // 403 is NOT "unauthorized"
+    expect(body.errorCode).toBe("invalid_key");
+    expect(body.upstreamStatus).toBe(403);
+    expect(body.requestId).toBe("a62be8043f4dbd83-HKG"); // cf-ray surfaced
+    expect(JSON.stringify(body)).not.toContain("test-trakt-key");
+  });
+
+  test("upstream 403 Cloudflare edge block (HTML): errorCode edge_blocked", async () => {
+    upstreamResponds(403, {
+      "content-type": "text/html; charset=UTF-8",
+      "cf-ray": "a62be76b0e7a9354-HKG",
+    });
+    const res = await traktArtworkGet(requestFor("imdb/tt0999999", "json"));
+    const body = (await res.json()) as {
+      error?: string;
+      errorCode?: string;
+      upstreamStatus?: number;
+      requestId?: string;
+    };
+    // the request never reached the Trakt app — the edge blocked it
+    expect(body.error).toBe("forbidden");
+    expect(body.errorCode).toBe("edge_blocked");
+    expect(body.upstreamStatus).toBe(403);
+    expect(body.requestId).toBe("a62be76b0e7a9354-HKG");
+    expect(JSON.stringify(body)).not.toContain("test-trakt-key");
+  });
+
+  test("upstream 429: rate_limited with the preserved status and Retry-After hint", async () => {
+    upstreamResponds(429, { "retry-after": "2" });
+    const res = await traktArtworkGet(requestFor("imdb/tt0999999", "json"));
+    const body = (await res.json()) as {
+      found?: boolean;
+      error?: string;
+      errorCode?: string;
+      upstreamStatus?: number;
+      retryAfterMs?: number;
+    };
+    expect(body.found).toBe(false);
+    expect(body.error).toBe("rate_limited");
+    expect(body.errorCode).toBe("rate_limited");
+    expect(body.upstreamStatus).toBe(429);
+    expect(body.retryAfterMs).toBe(2000);
+    expect(JSON.stringify(body)).not.toContain("test-trakt-key");
+  });
+
+  test("upstream 5xx: unavailable with the preserved status", async () => {
+    upstreamResponds(503);
+    const res = await traktArtworkGet(requestFor("imdb/tt0999999", "json"));
+    const body = (await res.json()) as {
+      found?: boolean;
+      error?: string;
+      errorCode?: string;
+      upstreamStatus?: number;
+    };
+    expect(body.found).toBe(false);
+    expect(body.error).toBe("unavailable");
+    expect(body.errorCode).toBe("unavailable");
+    expect(body.upstreamStatus).toBe(503);
+  });
+
+  test("current CDN host media.trakt.tv posters are proxied (walter hosts are DNS-dead)", async () => {
+    // VERIFIED 2026-11-29: trakt.tv's authoritative NS returns NXDOMAIN for
+    // walter.trakt.tv and walter-r2.trakt.tv; the API now returns poster URLs
+    // on media.trakt.tv. The allowlist must accept it or EVERY poster would
+    // be refused as image_host_untrusted even with a valid key.
+    const mediaPoster = "media.trakt.tv/images/movies/000/537/449/posters/medium/2acc44f507.jpg.webp";
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 5, 5, 5]);
+    fetchResponder = (url) => {
+      if (url.includes("api.trakt.tv/search/imdb/tt1375668")) {
+        return [{ type: "movie", movie: { title: "Inception", ids: { trakt: 922 }, images: { poster: [mediaPoster] } } }];
+      }
+      if (url.startsWith("https://media.trakt.tv/")) {
+        return new Response(pngBytes as unknown as BodyInit, {
+          status: 200,
+          headers: { "Content-Type": "image/webp" },
+        });
+      }
+      return null;
+    };
+    // metadata mode: the media.trakt.tv poster URL must be advertised
+    const json = await traktArtworkGet(requestFor("imdb/tt1375668", "json"));
+    const jsonBody = (await json.json()) as { found?: boolean; url?: string; error?: string };
+    expect(jsonBody.found).toBe(true);
+    expect(jsonBody.url).toBe("/api/echo/providers/trakt/artwork?id=imdb/tt1375668");
+    // bytes mode: the CDN fetch goes to media.trakt.tv and serves through the proxy
+    const img = await traktArtworkGet(requestFor("imdb/tt1375668"));
+    expect(img.status).toBe(200);
+    expect(img.headers.get("Content-Type")).toBe("image/webp");
+    expect(img.headers.get("X-Echo-Image-Cache")).toBe("miss");
+    expect(fetchLog.filter((c) => c.url.startsWith("https://media.trakt.tv/")).length).toBe(1);
+  });
+
+  test("a genuine successful public response resolves artwork end-to-end", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9, 9, 9]);
+    fetchResponder = (url) => {
+      if (url.includes("api.trakt.tv/search/imdb/tt1375667")) {
+        return [{ type: "movie", movie: { title: "Inception", ids: { trakt: 922 }, images: { poster: [walterPoster] } } }];
+      }
+      if (url.startsWith("https://walter-r2.trakt.tv/")) {
+        return new Response(pngBytes as unknown as BodyInit, {
+          status: 200,
+          headers: { "Content-Type": "image/webp" },
+        });
+      }
+      return null;
+    };
+    // metadata mode
+    const json = await traktArtworkGet(requestFor("imdb/tt1375667", "json"));
+    const jsonBody = (await json.json()) as { found?: boolean; url?: string };
+    expect(jsonBody.found).toBe(true);
+    expect(jsonBody.url).toBe("/api/echo/providers/trakt/artwork?id=imdb/tt1375667");
+    // bytes mode — a working proxy response
+    const img = await traktArtworkGet(requestFor("imdb/tt1375667"));
+    expect(img.status).toBe(200);
+    expect(img.headers.get("Content-Type")).toBe("image/webp");
+    expect(img.headers.get("X-Echo-Image-Cache")).toBe("miss");
   });
 });

@@ -35,11 +35,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   TRAKT_CACHE_TTL_MS,
+  TRAKT_USER_AGENT,
   normalizeTraktImageUrl,
+  traktFailureDiagnostics,
   traktUpstreamPosterUrl,
   traktUpstreamPosterUrlByImdb,
 } from "@/lib/echo/providers/trakt";
-import { ProviderError as TypedProviderError } from "@/lib/echo/providers/types";
 import { isProviderEnabled } from "@/lib/echo/providers/registry";
 import { traktEnabled } from "@/lib/echo/federated/router";
 import { TTLCache } from "@/lib/echo/providers/cache";
@@ -135,11 +136,15 @@ export const traktImageCache = new BoundedImageCache();
 
 /* --------------------------------- helpers ---------------------------------- */
 
-/** The ONLY hosts this route will ever fetch images from — Trakt's
- *  documented image CDN (developer.trakt.tv/docs/images shows
- *  walter-r2.trakt.tv; walter.trakt.tv is the legacy spelling). Anything
- *  else (other trakt.tv subdomains included) is refused. */
-const TRAKT_IMAGE_HOSTS = new Set(["walter.trakt.tv", "walter-r2.trakt.tv"]);
+/** The ONLY hosts this route will ever fetch images from — Trakt's own image
+ *  CDN. VERIFIED 2026-11-29 against trakt.tv's authoritative nameservers:
+ *  walter.trakt.tv and walter-r2.trakt.tv are NXDOMAIN (dead — the API docs
+ *  still show them, but the DNS records are gone); the CDN now serves from
+ *  media.trakt.tv (resolves, TLS, serves /images/… paths). All three Trakt
+ *  image hostnames are allowed: media.trakt.tv is the current one, the
+ *  walter spellings remain for any cached/legacy URLs. Anything else
+ *  (other trakt.tv subdomains included) is refused. */
+const TRAKT_IMAGE_HOSTS = new Set(["walter.trakt.tv", "walter-r2.trakt.tv", "media.trakt.tv"]);
 
 /** Content types this route will accept and serve from its own origin.
  *  Deliberately excludes scriptable types (image/svg+xml). */
@@ -218,7 +223,9 @@ async function fetchImageBytes(
     let res: Response;
     try {
       res = await fetch(current, {
-        headers: { Accept: "image/*" },
+        // the CDN is also Cloudflare-fronted: identify ECHO the same way the
+        // API requests do — a UA-less image fetch can be edge-blocked too
+        headers: { Accept: "image/*", "User-Agent": TRAKT_USER_AGENT },
         redirect: "manual", // never auto-follow: each hop is re-validated
         signal: AbortSignal.timeout(10_000),
         cache: "no-store",
@@ -346,10 +353,13 @@ export async function GET(req: NextRequest) {
     try {
       posterUrl = await fetchPosterUrlUpstream(parsedId, clientId);
     } catch (err) {
-      const code =
-        err instanceof TypedProviderError ? err.code : (err as { code?: string })?.code;
+      // upstream failure — SAFE diagnostics only: the preserved upstream
+      // status (401 vs 403 are no longer collapsed), a semantic errorCode
+      // (oauth_required | invalid_key | edge_blocked | rate_limited |
+      // unavailable) and the upstream request id when available. Never the
+      // client id, never auth headers, never response bodies.
       return NextResponse.json(
-        { configured: true, found: false, error: code ?? "unavailable" },
+        { configured: true, found: false, ...traktFailureDiagnostics(err) },
         { status: 200 },
       );
     }

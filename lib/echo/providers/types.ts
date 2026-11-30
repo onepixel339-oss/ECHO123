@@ -66,7 +66,8 @@ export interface CatalogueProvider {
 
 export type ProviderErrorCode =
   | "missing_key"
-  | "unauthorized"
+  | "unauthorized" // upstream 401 (OAuth-level)
+  | "forbidden" // upstream 403 — kept DISTINCT from 401, never collapsed
   | "rate_limited"
   | "unavailable"
   | "invalid_response"
@@ -77,6 +78,19 @@ export class ProviderError extends Error {
   code: ProviderErrorCode;
   /** parsed Retry-After hint (ms) when the upstream returned 429 + a hint */
   retryAfterMs?: number;
+  /** The ACTUAL upstream HTTP status when this error wraps an upstream
+   *  response — preserved instead of being collapsed into a generic code,
+   *  so 401 (OAuth-level) and 403 (key/app forbidden or edge block) stay
+   *  distinguishable in diagnostics. Never contains response bodies. */
+  upstreamStatus?: number;
+  /** Safe upstream correlation id (x-request-id / cf-ray), when the
+   *  upstream provided one. Never credentials or body content. */
+  upstreamRequestId?: string;
+  /** True when a 403 was served by a CDN/WAF edge (HTML block page) rather
+   *  than the provider application itself — the request never reached the
+   *  real API (e.g. api.trakt.tv behind Cloudflare rejecting a request with
+   *  a missing User-Agent). */
+  upstreamEdgeBlocked?: boolean;
   constructor(code: ProviderErrorCode, message?: string, retryAfterMs?: number) {
     super(message ?? code);
     this.code = code;

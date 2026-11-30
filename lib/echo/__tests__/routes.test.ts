@@ -21,6 +21,7 @@ import { POST as translatePost } from "../../../app/api/echo/translate/route";
 import { GET as igdbGet } from "../../../app/api/echo/providers/igdb/route";
 import { GET as healthGet } from "../../../app/api/health/route";
 import { GET as traktGet } from "../../../app/api/echo/providers/trakt/route";
+import { TRAKT_USER_AGENT } from "../providers/trakt";
 import { setProviderToggles } from "../providers/registry";
 
 /* ------------------------------ helpers ------------------------------------ */
@@ -405,6 +406,157 @@ describe("GET /api/echo/providers/trakt", () => {
     const data = await body(res);
     expect(data.configured).toBe(true);
     expect(data.results).toEqual([]);
+  });
+});
+
+/* ------- Trakt production auth regression: required headers + diagnostics -------
+ *
+ * Pins the production diagnosis: every upstream api.trakt.tv call carries
+ * the four shared headers (incl. the explicit User-Agent a Cloudflare
+ * Workers fetch() does NOT add by itself), and 401/403/429 surface SAFE
+ * diagnostics (preserved upstreamStatus + semantic errorCode + request id)
+ * instead of collapsing into one generic error.
+ */
+describe("GET /api/echo/providers/trakt — production auth regression", () => {
+  function upstreamResponse(status: number, headers: Record<string, string> = {}): Response {
+    return new Response(JSON.stringify({ error: "probe" }), { status, headers });
+  }
+
+  function searchRequest(query: string): NextRequest {
+    return new NextRequest(`http://localhost/api/echo/providers/trakt?q=${encodeURIComponent(query)}&type=movie&limit=3`, {
+      headers: { "x-forwarded-for": freshIp() },
+    });
+  }
+
+  beforeEach(() => {
+    process.env.TRAKT_CLIENT_ID = "test-trakt-client";
+  });
+
+  test("successful public response: upstream call carries ALL FOUR required headers", async () => {
+    const inits: (RequestInit | undefined)[] = [];
+    fetchResponder = (url, init) => {
+      if (url.includes("api.trakt.tv/search/movie")) {
+        inits.push(init);
+        return [
+          {
+            type: "movie",
+            score: 26,
+            movie: { title: "Inception", year: 2010, ids: { trakt: 922, slug: "inception-2010", imdb: "tt1375666" } },
+          },
+        ];
+      }
+      return null;
+    };
+    const res = await traktGet(searchRequest("inception"));
+    expect(res.status).toBe(200);
+    const data = await body(res);
+    expect(data.configured).toBe(true);
+    expect((data.results as unknown[]).length).toBe(1);
+    expect(inits.length).toBe(1);
+    const headers = (inits[0]?.headers ?? {}) as Record<string, string>;
+    expect(headers["Content-Type"]).toBe("application/json");
+    expect(headers["trakt-api-version"]).toBe("2");
+    expect(headers["trakt-api-key"]).toBe("test-trakt-client");
+    expect(headers["User-Agent"]).toBe("ECHO/1.3.0 (https://echo.onepixel339.workers.dev)");
+    expect(headers["User-Agent"]).toBe(TRAKT_USER_AGENT);
+    // safe response — no credential material in the payload
+    expect(JSON.stringify(data)).not.toContain("test-trakt-client");
+  });
+
+  test("upstream 401 → unauthorized + oauth_required + preserved status (not collapsed)", async () => {
+    fetchResponder = (url) => {
+      if (url.includes("api.trakt.tv/search/movie")) {
+        return upstreamResponse(401, { "x-request-id": "trakt-401-probe" });
+      }
+      return null;
+    };
+    const res = await traktGet(searchRequest("arrival 401"));
+    expect(res.status).toBe(200);
+    const data = await body(res);
+    expect(data.configured).toBe(true);
+    expect(data.error).toBe("unauthorized");
+    expect(data.errorCode).toBe("oauth_required");
+    expect(data.upstreamStatus).toBe(401);
+    expect(data.requestId).toBe("trakt-401-probe");
+    expect(JSON.stringify(data)).not.toContain("test-trakt-client");
+  });
+
+  test("upstream 403 → forbidden + invalid_key + preserved status (was collapsed to unauthorized/unavailable)", async () => {
+    fetchResponder = (url) => {
+      if (url.includes("api.trakt.tv/search/movie")) {
+        return upstreamResponse(403, {
+          "content-type": "text/plain;charset=UTF-8",
+          "cf-ray": "a62be8043f4dbd83-HKG",
+        });
+      }
+      return null;
+    };
+    const res = await traktGet(searchRequest("arrival 403"));
+    expect(res.status).toBe(200);
+    const data = await body(res);
+    expect(data.error).toBe("forbidden");
+    expect(data.errorCode).toBe("invalid_key");
+    expect(data.upstreamStatus).toBe(403);
+    expect(data.requestId).toBe("a62be8043f4dbd83-HKG");
+  });
+
+  test("upstream 403 HTML edge block → errorCode edge_blocked", async () => {
+    fetchResponder = (url) => {
+      if (url.includes("api.trakt.tv/search/movie")) {
+        return upstreamResponse(403, { "content-type": "text/html; charset=UTF-8", "cf-ray": "edge-ray-1-HKG" });
+      }
+      return null;
+    };
+    const res = await traktGet(searchRequest("arrival edge"));
+    const data = await body(res);
+    expect(data.errorCode).toBe("edge_blocked");
+    expect(data.upstreamStatus).toBe(403);
+  });
+
+  test("upstream 429 → rate_limited with preserved status and Retry-After hint", async () => {
+    fetchResponder = (url) => {
+      if (url.includes("api.trakt.tv/search/movie")) {
+        return upstreamResponse(429, { "retry-after": "2" });
+      }
+      return null;
+    };
+    const res = await traktGet(searchRequest("arrival 429"));
+    expect(res.status).toBe(200);
+    const data = await body(res);
+    expect(data.error).toBe("rate_limited");
+    expect(data.errorCode).toBe("rate_limited");
+    expect(data.upstreamStatus).toBe(429);
+    expect(data.retryAfterMs).toBe(2000);
+  });
+
+  test("details refresh (?id=) carries the four headers and reports upstream failures safely", async () => {
+    const inits: (RequestInit | undefined)[] = [];
+    fetchResponder = (url, init) => {
+      if (url.includes("api.trakt.tv/search/trakt/193426")) {
+        inits.push(init);
+        return upstreamResponse(403, { "content-type": "text/plain;charset=UTF-8" });
+      }
+      return null;
+    };
+    const res = await traktGet(
+      new NextRequest("http://localhost/api/echo/providers/trakt?id=movie/193426&type=movie", {
+        headers: { "x-forwarded-for": freshIp() },
+      }),
+    );
+    expect(res.status).toBe(200);
+    const data = await body(res);
+    expect(data.configured).toBe(true);
+    expect(data.results).toEqual([]);
+    // previously this branch swallowed ALL failures — now safe diagnostics flow
+    expect(data.error).toBe("forbidden");
+    expect(data.errorCode).toBe("invalid_key");
+    expect(data.upstreamStatus).toBe(403);
+    expect(inits.length).toBe(1);
+    const headers = (inits[0]?.headers ?? {}) as Record<string, string>;
+    expect(headers["Content-Type"]).toBe("application/json");
+    expect(headers["trakt-api-version"]).toBe("2");
+    expect(headers["trakt-api-key"]).toBe("test-trakt-client");
+    expect(headers["User-Agent"]).toBe(TRAKT_USER_AGENT);
   });
 });
 
