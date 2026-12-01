@@ -6,7 +6,7 @@
 "use client";
 
 import React from "react";
-import { Download, Upload, Trash2, ShieldCheck, Languages, Palette, Eye, Database, Info, Sparkles, Waypoints, ExternalLink, Gamepad2, Compass } from "lucide-react";
+import { Download, Upload, Trash2, ShieldCheck, Languages, Palette, Eye, Database, Info, Sparkles, Waypoints, ExternalLink, Gamepad2, Compass, Heart } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/echo/i18n";
 import { useEchoStore } from "@/lib/echo/store";
@@ -42,7 +42,30 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SyncSettingsSection } from "../sync/SyncSettings";
 
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.3.1";
+
+/** Rows for the About & Credits area: the ENABLED providers and their
+ *  required attribution notices (registry-driven — a disabled source is
+ *  never credited as though it were in use). */
+function aboutCredits(): {
+  id: string;
+  name: string;
+  notice: string;
+  termsUrl: string;
+  shareAlike?: boolean;
+}[] {
+  return listProviderRegistry()
+    .filter((entry) => isProviderEnabled(entry.id))
+    .filter((entry) => entry.attribution?.required)
+    .map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      notice: entry.attribution.notice,
+      termsUrl: entry.termsUrl,
+      // TVMaze data is ShareAlike — the notice is surfaced explicitly
+      shareAlike: entry.id === "tvmaze",
+    }));
+}
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -560,6 +583,87 @@ export function SettingsScreen() {
           </p>
         </SettingsCard>
       )}
+
+      {/* about & credits — the visible, bilingual attribution area required
+          by provider terms (TMDB logo + exact disclaimer, RAWG active
+          backlink, ShareAlike notes, per-provider terms links) */}
+      <SettingsCard
+        icon={<Heart className="h-4 w-4" aria-hidden />}
+        title={t("settings.about.title")}
+        desc={t("settings.about.sub")}
+      >
+        {/* TMDB: logo + the EXACT required disclaimer (API Terms of Use ¶3) */}
+        <div className="rounded-xl border border-border bg-secondary/40 p-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Official TMDB attribution logo (hotlinked from TMDB's own
+                brand assets — displayed unmodified, less prominent than
+                ECHO's own branding, per the logo guidelines) */}
+            <img
+              src="https://www.themoviedb.org/assets/v4/logos/v2/blue_long_1-8ba2ac31f354005783fab473602c34c3f4fd207150182061e425d366e4f34596.svg"
+              alt="TMDB"
+              className="h-4 w-auto max-w-[140px] opacity-90"
+              loading="lazy"
+            />
+            <a
+              href="https://www.themoviedb.org/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs text-echo-accent hover:underline"
+            >
+              themoviedb.org
+            </a>
+          </div>
+          <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+            {t("settings.about.tmdbNotice")}
+          </p>
+        </div>
+
+        {/* per-provider attribution rows (enabled providers only) */}
+        <ul className="mt-3 flex flex-col gap-2">
+          {aboutCredits().map((row) => (
+            <li key={row.id} className="rounded-xl border border-border/70 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-foreground">{row.name}</p>
+                <a
+                  href={row.termsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs text-echo-accent hover:underline"
+                >
+                  {t("settings.about.terms")}
+                  <ExternalLink className="h-3 w-3" aria-hidden />
+                </a>
+              </div>
+              {/* RAWG's terms require an ACTIVE hyperlink wherever its data
+                  is shown — render it as a real link, not just text */}
+              {row.id === "rawg" ? (
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  {t("settings.about.rawgPrefix")}{" "}
+                  <a
+                    href="https://rawg.io"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-medium text-echo-accent underline underline-offset-2 hover:opacity-80"
+                  >
+                    rawg.io
+                  </a>
+                  {t("settings.about.rawgSuffix")}
+                </p>
+              ) : (
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{row.notice}</p>
+              )}
+              {row.shareAlike && (
+                <p className="mt-1.5 rounded-lg border border-echo-gold/40 bg-echo-gold/5 px-2 py-1 text-[11px] leading-relaxed text-echo-gold">
+                  {t("settings.about.shareAlike")}
+                </p>
+              )}
+            </li>
+          ))}
+        </ul>
+        <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground/80">
+          {t("settings.about.freeNote")}
+        </p>
+      </SettingsCard>
 
       {/* about */}
       <p className="px-1 text-center text-[11px] text-muted-foreground/60">

@@ -74,6 +74,12 @@ export function identifierKeys(item: MediaItem): string[] {
   if (ids.madb) keys.push(`madb:${ids.madb}`);
   if (ids.bnf) keys.push(`bnf:${ids.bnf}`);
   if (ids.inventaire) keys.push(`inventaire:${ids.inventaire}`);
+  // TMDB movie #12 ≠ TMDB TV #12 — namespaced by mediaType (a TMDB id is
+  // only shared evidence when BOTH the id AND the content type agree)
+  if (ids.tmdb) keys.push(`tmdb-${item.mediaType}:${ids.tmdb}`);
+  if (ids.mangadex) keys.push(`mangadex:${ids.mangadex}`);
+  if (ids.gbooks) keys.push(`gbooks:${ids.gbooks}`);
+  if (ids.europeana) keys.push(`europeana:${ids.europeana}`);
   return keys;
 }
 
@@ -110,11 +116,30 @@ function yearsCompatible(a?: number, b?: number): boolean {
 export function conflictingIdentifiers(a: MediaItem, b: MediaItem): boolean {
   const ea = a.externalIds ?? {};
   const eb = b.externalIds ?? {};
-  const namespaces: (keyof typeof ea)[] = ["imdb", "wikidata", "anilist", "mal", "tvmaze", "trakt", "rawg", "igdb", "openlib", "madb"];
+  const namespaces: (keyof typeof ea)[] = [
+    "imdb",
+    "wikidata",
+    "anilist",
+    "mal",
+    "tvmaze",
+    "trakt",
+    "rawg",
+    "igdb",
+    "openlib",
+    "madb",
+    "mangadex",
+    "gbooks",
+    "europeana",
+  ];
   for (const ns of namespaces) {
     const va = ea[ns];
     const vb = eb[ns];
     if (va && vb && va !== vb) return true;
+  }
+  // TMDB ids conflict only within the same media type (movie #12 vs tv #12
+  // are different works in different categories and never meet anyway)
+  if (a.mediaType === b.mediaType && ea.tmdb && eb.tmdb && ea.tmdb !== eb.tmdb) {
+    return true;
   }
   return false;
 }

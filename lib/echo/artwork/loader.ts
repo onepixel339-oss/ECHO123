@@ -11,11 +11,17 @@
  */
 
 import { markArtworkUrlFailed } from "./cache";
+import { needsNoReferrerArtwork } from "../providers/mangadex";
 
 const inflight = new Map<string, Promise<HTMLImageElement>>();
 const loaded = new Map<string, HTMLImageElement>();
 
-/** Kick (or join) the load of one artwork URL. Rejects on failure. */
+/** Kick (or join) the load of one artwork URL. Rejects on failure.
+ *
+ *  MangaDex cover URLs (uploads.mangadex.org) are loaded with
+ *  referrerpolicy "no-referrer": MangaDex serves an INCORRECT image to
+ *  hotlink requests carrying a foreign Referer, so the browser must send
+ *  none (a direct request — the image is never proxied or re-hosted). */
 export function loadArtworkImage(url: string): Promise<HTMLImageElement> {
   const already = inflight.get(url);
   if (already) return already;
@@ -23,6 +29,7 @@ export function loadArtworkImage(url: string): Promise<HTMLImageElement> {
   const p = new Promise<HTMLImageElement>((resolve, reject) => {
     const img = new Image();
     img.decoding = "async";
+    if (needsNoReferrerArtwork(url)) img.referrerPolicy = "no-referrer";
     img.onload = () => {
       loaded.set(url, img);
       // best-effort async decode; a decode failure still renders the image

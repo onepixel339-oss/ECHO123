@@ -150,22 +150,58 @@ export class IgdbProvider implements CatalogueProvider {
     if (env.error === "rate_limited") {
       throw new ProviderError("rate_limited", undefined, env.retryAfterMs);
     }
+    if (env.error === "unauthorized") {
+      // the deployment HAS credentials but Twitch rejected them (invalid or
+      // revoked) — surfaced as a typed error, never a silent empty success
+      throw new ProviderError("unauthorized");
+    }
     if (env.error) throw new ProviderError("unavailable");
     return (env.results ?? []).map((item) => ({ item, sourceLabel: "IGDB" }));
   }
 
   async getTitle(providerId: string): Promise<MediaItem | null> {
     if (!/^\d+$/.test(providerId) || this.unconfigured) return null;
+    let env: ProxyEnvelope;
     try {
-      const env = await fetchJson<ProxyEnvelope>(`${PROXY}?id=${encodeURIComponent(providerId)}`);
-      if (env.configured === false) {
-        this.unconfigured = true;
-        return null;
-      }
-      return env.results?.[0] ?? null;
-    } catch {
+      env = await fetchJson<ProxyEnvelope>(`${PROXY}?id=${encodeURIComponent(providerId)}`);
+    } catch (err) {
+      // typed upstream failures propagate — a diagnostics-needing caller can
+      // tell unauthorized / rate_limited / unavailable apart instead of every
+      // error collapsing into an indistinguishable empty result. (Artwork
+      // resolution catches and falls through to RAWG, so this never breaks UI.)
+      if (err instanceof ProviderError) throw err;
+      throw new ProviderError("network");
+    }
+    if (env.configured === false) {
+      this.unconfigured = true;
       return null;
     }
+    if (env.error === "unauthorized") throw new ProviderError("unauthorized");
+    if (env.error === "rate_limited") {
+      throw new ProviderError("rate_limited", undefined, env.retryAfterMs);
+    }
+    if (env.error) throw new ProviderError("unavailable");
+    return env.results?.[0] ?? null;
+  }
+
+  /** Discover pools (top-rated / popular / upcoming) through the proxy —
+   *  IGDB-native Apicalypse queries (no invented endpoints), used by the
+   *  Discover shelves. Best-effort: pool failures return [], never fatal. */
+  async pool(kind: "toprated" | "popular" | "upcoming", limit = 20): Promise<MediaItem[]> {
+    if (this.unconfigured) return [];
+    let env: ProxyEnvelope;
+    try {
+      env = await fetchJson<ProxyEnvelope>(
+        `${PROXY}?pool=${kind}&limit=${Math.min(20, limit)}`,
+      );
+    } catch {
+      return []; // pools are best-effort shelves
+    }
+    if (env.configured === false) {
+      this.unconfigured = true;
+      return [];
+    }
+    return env.results ?? [];
   }
 
   getAttribution() {
@@ -182,15 +218,49 @@ export class IgdbProvider implements CatalogueProvider {
 /** Cached Twitch client-credentials token (per server instance). */
 let tokenCache: { token: string; expiresAt: number } | null = null;
 
-/** Obtain (or reuse) a Twitch OAuth2 client-credentials token. */
+/** Test hook: drop the cached Twitch token (forces a fresh token fetch). */
+export function resetIgdbTokenCache(): void {
+  tokenCache = null;
+}
+
+/** Obtain (or reuse) a Twitch OAuth2 client-credentials token.
+ *
+ *  Upstream failures are classified by HTTP status so the owner can tell a
+ *  bad credential from a throttled or downed Twitch — never a blanket
+ *  "unauthorized" for every non-2xx response:
+ *   - 400 / 401 / 403 → unauthorized (invalid or revoked credentials)
+ *   - 429             → rate_limited
+ *   - 5xx             → unavailable (transient upstream failure)
+ *   - timeout         → unavailable (transient)
+ *   - network error   → network (transient)
+ */
 export async function igdbAccessToken(clientId: string, clientSecret: string): Promise<string> {
   if (tokenCache && tokenCache.expiresAt > Date.now() + 30_000) return tokenCache.token;
-  const res = await fetch(
-    `https://id.twitch.tv/oauth2/token?client_id=${encodeURIComponent(clientId)}&client_secret=${encodeURIComponent(clientSecret)}&grant_type=client_credentials`,
-    { method: "POST", signal: AbortSignal.timeout(10_000), cache: "no-store" },
-  );
-  if (!res.ok) throw new ProviderError("unauthorized");
-  const data = (await res.json()) as { access_token?: string; expires_in?: number };
+  let res: Response;
+  try {
+    res = await fetch(
+      `https://id.twitch.tv/oauth2/token?client_id=${encodeURIComponent(clientId)}&client_secret=${encodeURIComponent(clientSecret)}&grant_type=client_credentials`,
+      { method: "POST", signal: AbortSignal.timeout(10_000), cache: "no-store" },
+    );
+  } catch (err) {
+    // the signal here is OUR timeout, not a caller cancellation — a timeout
+    // is a transient upstream failure, and any other fetch throw is network
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      throw new ProviderError("unavailable");
+    }
+    throw new ProviderError("network");
+  }
+  if (res.status === 400 || res.status === 401 || res.status === 403) {
+    throw new ProviderError("unauthorized");
+  }
+  if (res.status === 429) throw new ProviderError("rate_limited");
+  if (!res.ok) throw new ProviderError("unavailable");
+  let data: { access_token?: string; expires_in?: number };
+  try {
+    data = (await res.json()) as { access_token?: string; expires_in?: number };
+  } catch {
+    throw new ProviderError("invalid_response");
+  }
   if (!data.access_token) throw new ProviderError("unauthorized");
   tokenCache = {
     token: data.access_token,
@@ -216,21 +286,83 @@ export async function igdbUpstreamSearch(
     "where category = 0 & version_parent = null; " +
     `limit ${Math.min(20, limit)};` +
     `${offset > 0 ? ` offset ${offset};` : ""}`;
-  const res = await fetch("https://api.igdb.com/v4/games", {
-    method: "POST",
-    headers: {
-      "Client-ID": clientId,
-      Authorization: `Bearer ${token}`,
-      Accept: "application/json",
-    },
-    body,
-    signal: AbortSignal.timeout(10_000),
-    cache: "no-store",
-  });
+  let res: Response;
+  try {
+    res = await fetch("https://api.igdb.com/v4/games", {
+      method: "POST",
+      headers: {
+        "Client-ID": clientId,
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+      },
+      body,
+      signal: AbortSignal.timeout(10_000),
+      cache: "no-store",
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      throw new ProviderError("unavailable");
+    }
+    throw new ProviderError("network");
+  }
   if (res.status === 401 || res.status === 403) throw new ProviderError("unauthorized");
   if (res.status === 429) throw new ProviderError("rate_limited");
   if (!res.ok) throw new ProviderError("unavailable");
-  return (await res.json()) as IgdbGame[];
+  try {
+    return (await res.json()) as IgdbGame[];
+  } catch {
+    throw new ProviderError("invalid_response");
+  }
+}
+
+/* ---------------------------- request pacing ----------------------------- */
+
+/**
+ * Concurrency-safe IGDB pacing — a SERIALIZED scheduler (promise chain).
+ *
+ * IGDB allows 4 requests per second per token; a 260ms gap between
+ * consecutive upstream calls keeps an instance below that. The previous
+ * non-serialized implementation let N concurrent requests all read the same
+ * `lastUpstreamAt`, sleep the same delay and then proceed together. Here
+ * every caller queues behind the previous pacing step and only computes its
+ * own wait once that step has completed, so the minimum gap holds under any
+ * concurrency level.
+ *
+ * Scope (documented honestly): this chain and the gap clock live per Worker
+ * instance (module instance). The per-IP and `__global__` rate-limit counters
+ * used by the proxy route are ALSO per-instance unless
+ * UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN are configured (in which
+ * case call sites may switch to the shared KV limiter, server/kv.ts) — so
+ * without KV the "global 240/min" budget is a per-Worker-instance budget,
+ * and a multi-instance deployment can exceed it in aggregate. This is a
+ * documented limitation, not a guaranteed deployment-wide cap.
+ */
+export const IGDB_MIN_GAP_MS = 260;
+
+let pacingTail: Promise<void> = Promise.resolve();
+let lastUpstreamAt = 0;
+
+/** Serialize one pacing slot: resolves when this caller may proceed. */
+export async function igdbPacing(): Promise<void> {
+  const run = pacingTail.then(async () => {
+    const wait = lastUpstreamAt + IGDB_MIN_GAP_MS - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastUpstreamAt = Date.now();
+  });
+  // a failed step never poisons the queue for later callers
+  pacingTail = run.catch(() => undefined);
+  return run;
+}
+
+/** Test hook: reset the serialized pacing queue and gap clock. */
+export function resetIgdbPacing(): void {
+  pacingTail = Promise.resolve();
+  lastUpstreamAt = 0;
+}
+
+/** Test/diagnostics hook: milliseconds of the last recorded gap slot. */
+export function igdbPacingLastSlotAt(): number {
+  return lastUpstreamAt;
 }
 
 /** Session cache TTL for the proxy (server instance memory). */

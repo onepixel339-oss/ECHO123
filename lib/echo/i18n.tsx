@@ -327,7 +327,7 @@ const EN: Dict = {
   "status.probeNote": "This page is what an external uptime probe would watch. Adding a probe is the owner's choice — nothing here reports to any monitoring service.",
 
   // ---- federated search (Phase 5)
-  "fs.liveNotice": "Searches the world's catalogues live — AniList, TVMaze, Trakt, RAWG, IGDB, Open Library, Inventaire, BnF, MADB and Wikidata — every result keeps its source.",
+  "fs.liveNotice": "Searches the world's catalogues live — AniList, MADB, MangaDex, TVMaze, Trakt, TMDB, RAWG, IGDB, Open Library, Inventaire, BnF, Europeana and Wikidata — every result keeps its source.",
   "fs.category.all": "All",
   "fs.providers": "Sources",
   "fs.provider.pending": "searching…",
@@ -352,6 +352,9 @@ const EN: Dict = {
   "fs.arabicAid.title": "Few live results for an Arabic query — the catalogues search in Latin script. Try:",
   "fs.localNotice": "Labelled ECHO sample content fills categories your live sources don't cover.",
   "fs.sourcesCount": "{count} sources answered",
+  "fs.sectionPoweredBy": "powered by {provider}",
+  "fs.sectionOpenOn": "Open on {provider}",
+  "fs.sectionNote": "Shown in {provider}'s own order — never merged or re-ranked (required by {provider}'s terms).",
 
   // ---- manual linking (real posters for manual entries)
   "link.title": "Attach real artwork",
@@ -516,6 +519,14 @@ const EN: Dict = {
   "settings.rawg.builtin": "Key configured · live",
   "settings.rawg.off": "Not connected",
   "settings.credits.demo": "Sample catalogue — the built-in offline fallback, clearly labelled whenever it is used. No copyrighted artwork is bundled for it: placeholder art is generated on your device.",
+  "settings.about.title": "About & Credits",
+  "settings.about.sub": "The data and artwork sources ECHO is using right now, with the attribution each of them requires.",
+  "settings.about.terms": "Terms",
+  "settings.about.tmdbNotice": "This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.",
+  "settings.about.shareAlike": "ShareAlike: any shared or derivative use of TVMaze data must honour the ShareAlike terms documented in docs/DATA_PROVIDER_COMPLIANCE.md. ECHO shows attributed, per-title references only.",
+  "settings.about.rawgPrefix": "Data and images from RAWG — attributed with an active hyperlink to",
+  "settings.about.rawgSuffix": " wherever RAWG data is shown (required by RAWG's terms).",
+  "settings.about.freeNote": "ECHO is completely free, non-commercial, without ads or subscriptions. Data is fetched on demand, never bulk-downloaded or re-hosted; artwork is displayed by direct link with attribution to its source.",
 
   // ---- catalog status (reproducible metrics)
   "settings.catalog.title": "Catalog status",
@@ -948,7 +959,7 @@ const AR: Dict = {
   "status.probeNote": "هذه الصفحة هي ما تراقبه أدوات فحص الجهوزية الخارجية. إضافة أداة مراقبة قرار المالك — لا شيء هنا يُبلّغ أي خدمة مراقبة.",
 
   // ---- federated search (Phase 5)
-  "fs.liveNotice": "يبحث مباشرة في كتالوجات العالم — AniList وTVMaze وTrakt وRAWG وIGDB وOpen Library وInventaire وBnF وMADB وWikidata — كل نتيجة تحتفظ بمصدرها.",
+  "fs.liveNotice": "يبحث مباشرة في كتالوجات العالم — AniList وMADB وMangaDex وTVMaze وTrakt وTMDB وRAWG وIGDB وOpen Library وInventaire وBnF وEuropeana وWikidata — كل نتيجة تحتفظ بمصدرها.",
   "fs.category.all": "الكل",
   "fs.providers": "المصادر",
   "fs.provider.pending": "جارٍ البحث…",
@@ -973,6 +984,9 @@ const AR: Dict = {
   "fs.arabicAid.title": "نتائج حية قليلة لبحث بالعربية — الفهرس تبحث بالحروف اللاتينية. جرّب:",
   "fs.localNotice": "محتوى ECHO النموذجي الموسوم يملأ الأنواع التي لا تغطيها مصادرك الحية.",
   "fs.sourcesCount": "أجاب {count} مصدر",
+  "fs.sectionPoweredBy": "بدعم من {provider}",
+  "fs.sectionOpenOn": "افتح على {provider}",
+  "fs.sectionNote": "تُعرض بترتيب {provider} الأصلي — دون دمج أو إعادة ترتيب (مطلوب بموجب شروط {provider}).",
 
   "link.title": "إرفاق البوستر الحقيقي",
   "link.sub": "طابق هذا الإدخال مع نتيجة من الكتالوج ليحصل على بوسترها وأنواعها وملخصها الحقيقي على الخريطة.",
@@ -1133,6 +1147,14 @@ const AR: Dict = {
   "settings.rawg.builtin": "المفتاح مضبوط · شغال",
   "settings.rawg.off": "غير متصل",
   "settings.credits.demo": "الكتالوج النموذجي — بديل محلي جاهز عند انقطاع الاتصال، يُوسم بوضوح كلما استُخدم. لا أعمال محفوظة الحقوق مضمّنة له: الفن البديل يُولَّد على جهازك.",
+  "settings.about.title": "حول والتقديرات",
+  "settings.about.sub": "مصادر البيانات والأعمال الفنية التي يستخدمها ECHO الآن، مع نسب حقوق المصدر التي يطلبها كل منها.",
+  "settings.about.terms": "الشروط",
+  "settings.about.tmdbNotice": "يستخدم هذا التطبيق TMDB وواجهات TMDB البرمجية لكنه غير معتمد أو مُصدَّق أو مصادق عليه من TMDB بأي شكل.",
+  "settings.about.shareAlike": "المشاركة بالمثل (ShareAlike): أي استخدام مشتق أو مشارَك لبيانات TVMaze يجب أن يلتزم بشروط المشاركة بالمثل الموثقة في docs/DATA_PROVIDER_COMPLIANCE.md. يعرض ECHO مراجع موثقة المصدر لعناوين مفردة فقط.",
+  "settings.about.rawgPrefix": "بيانات وصور من RAWG — تُنسب مع رابط نشط إلى",
+  "settings.about.rawgSuffix": " أينما عُرضت بيانات RAWG (مطلوب بموجب شروط RAWG).",
+  "settings.about.freeNote": "ECHO مجاني تمامًا وغير تجاري، دون إعلانات أو اشتراكات. تُجلب البيانات عند الطلب فقط، ولا تُنزّل بالجملة أو يُعاد استضافتها؛ وتُعرض الأعمال الفنية برابط مباشر مع نسبتها إلى مصدرها.",
 
   // ---- حالة الكتالوج (قياسات قابلة للتكرار)
   "settings.catalog.title": "حالة الكتالوج",

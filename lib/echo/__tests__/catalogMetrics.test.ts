@@ -117,11 +117,18 @@ describe("catalog metrics — live sources are reported, never counted as record
     const metrics = computeCatalogMetrics([], 0);
     // approved: echo-demo + wikidata + trakt + bnf
     expect(metrics.sources.verifiedApproved.length).toBe(4);
-    // restricted: anilist, tvmaze, rawg, openlib, igdb, madb, inventaire
-    expect(metrics.sources.restricted.length).toBe(7);
-    // unverified/pending: imdb, cinemeta, kitsu
-    expect(metrics.sources.unverifiedOrPending.length).toBe(3);
-    expect(metrics.sources.hardDisabled).toEqual(["Kitsu"]);
+    // restricted: anilist, tvmaze, rawg, openlib, igdb, madb, inventaire,
+    // plus the expansion additions: tmdb, mangadex, gbooks, europeana
+    expect(metrics.sources.restricted.length).toBe(11);
+    // unverified/pending: imdb, cinemeta, kitsu, thetvdb, loc, comicvine, openverse
+    expect(metrics.sources.unverifiedOrPending.length).toBe(7);
+    expect(metrics.sources.hardDisabled).toEqual([
+      "Kitsu",
+      "TheTVDB",
+      "Library of Congress",
+      "Comic Vine",
+      "Openverse",
+    ]);
     // gate honesty: the metrics reflect isProviderEnabled directly
     for (const name of metrics.sources.verifiedApproved) expect(name.length).toBeGreaterThan(0);
   });

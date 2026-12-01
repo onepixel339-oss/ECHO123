@@ -81,6 +81,15 @@ export interface ExternalIdMap {
   inventaire?: string;
   /** BnF catalogue ARK ("ark:/12148/cb…") */
   bnf?: string;
+  /** TMDB id — movie/series records (namespaced by mediaType in dedupe:
+   *  TMDB movie #12 ≠ TV #12) */
+  tmdb?: string;
+  /** MangaDex manga UUID */
+  mangadex?: string;
+  /** Google Books volume id */
+  gbooks?: string;
+  /** Europeana record id ("/1568/item_…") */
+  europeana?: string;
 }
 
 /** Provenance of a public/audience rating (v2 catalog schema):

@@ -76,6 +76,23 @@ export interface FederatedHit {
   isLive: boolean;
 }
 
+/** A provider whose results are rendered in their OWN section, in the
+ *  provider's ORIGINAL order — never merged, re-ranked or intermixed with
+ *  the federated hit list. Used for providers whose terms require it
+ *  (Google Books branding: "You may not reorder or otherwise alter the
+ *  results returned by the Google Books API Family"). */
+export interface FederatedSection {
+  /** registry provider id */
+  providerId: string;
+  /** display label */
+  label: string;
+  /** the attribution notice that must appear ADJACENT to these results */
+  notice: string;
+  /** results in the provider's original upstream order */
+  items: MediaItem[];
+  isLive: boolean;
+}
+
 /** Progressive snapshot of a federated search (emitted per provider). */
 export interface FederatedSnapshot {
   query: string;
@@ -83,6 +100,9 @@ export interface FederatedSnapshot {
   categories: MediaType[];
   /** merged results, relevance-ordered, provider-interleaved */
   hits: FederatedHit[];
+  /** providers whose results render in their OWN order-preserving sections
+   *  (Google Books branding rule) — never merged into `hits` */
+  sections?: FederatedSection[];
   /** per-provider call states (live sources) */
   providers: ProviderCallState[];
   /** true once every provider has settled */

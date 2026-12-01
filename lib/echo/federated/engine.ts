@@ -28,6 +28,7 @@ import type {
   FederatedHit,
   FederatedSearchHandle,
   FederatedSearchOptions,
+  FederatedSection,
   FederatedSnapshot,
   ProviderCallState,
 } from "./types";
@@ -211,6 +212,9 @@ export function createFederatedSearch(
     const offline = isOffline();
     const states = new Map<string, ProviderCallState>();
     const liveInputs = new Map<string, DedupInput[]>(); // jobId → results
+    // separate-section providers (Google Books branding rule): results stay
+    // in their OWN map, in upstream order, never entering dedupe/re-rank
+    const sectionInputs = new Map<string, { items: MediaItem[]; section: FederatedSection }>();
     let localInputs: DedupInput[] = [];
     let settled = 0;
     let total = 0;
@@ -228,10 +232,13 @@ export function createFederatedSearch(
         dedupeAndMerge([...[...liveInputs.values()].flat(), ...localKept]),
         q,
       );
+      // order-preserving sections: only providers that answered with items
+      const sections = [...sectionInputs.values()].map((s) => s.section);
       return {
         query: q,
         categories,
         hits,
+        ...(sections.length ? { sections } : {}),
         providers: [...states.values()],
         done,
         offline,
@@ -346,16 +353,31 @@ export function createFederatedSearch(
             .map((row) => (row as { item?: MediaItem }).item)
             .filter((item): item is MediaItem => Boolean(item))
             .slice(0, limitPerProvider);
-          liveInputs.set(
-            key,
-            items.map((item) => ({
-              item,
-              providerId: job.registryId,
-              providerLabel: job.label,
-              priority: job.priority,
-              isLive: true,
-            })),
-          );
+          if (job.separateSection) {
+            // Google-Books-style section: ORIGINAL upstream order preserved,
+            // never merged/re-ranked into `hits` (branding rule)
+            sectionInputs.set(key, {
+              items,
+              section: {
+                providerId: job.registryId,
+                label: job.label,
+                notice: sectionNoticeFor(job),
+                items,
+                isLive: true,
+              },
+            });
+          } else {
+            liveInputs.set(
+              key,
+              items.map((item) => ({
+                item,
+                providerId: job.registryId,
+                providerLabel: job.label,
+                priority: job.priority,
+                isLive: true,
+              })),
+            );
+          }
           const state = states.get(key);
           if (state) {
             state.status = items.length ? "ok" : "empty";
@@ -427,6 +449,16 @@ function jobKey(job: ResolvedProviderJob): string {
   // a job may override its identity when one provider serves the same
   // categories through multiple jobs (AniList anime + manga) — see router.ts
   return job.key ?? `${job.registryId}:${job.provider.id}`;
+}
+
+/** The attribution notice shown ADJACENT to a separate section's results
+ *  (branding rule, e.g. "powered by Google" for the Google Books shelf). */
+function sectionNoticeFor(job: ResolvedProviderJob): string {
+  try {
+    return job.provider.getAttribution().notice ?? `${job.label} results — shown in their own section.`;
+  } catch {
+    return `${job.label} results — shown in their own section in ${job.label}'s order.`;
+  }
 }
 
 /** Awaitable form without progressive updates (server routes, tests). */

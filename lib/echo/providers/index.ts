@@ -7,12 +7,19 @@
  *
  * Current gate defaults (see registry.ts + docs/DATA_PROVIDER_COMPLIANCE.md):
  *   anime  → AniList  (enabled; no persistent catalog data)
- *          → Kitsu    (HARD-DISABLED pending data-use verification)
+ *          → Kitsu    (HARD-DISABLED — ToS bars third-party use)
+ *   manga  → AniList + MADB + MangaDex (enabled; MangaDex is keyless,
+ *            proxied, metadata+covers only)
  *   series → TVMaze   (enabled; attribution + ShareAlike handling)
- *   movies → IMDb suggestions + Cinemeta (DISABLED by default — unverified)
+ *          → TMDB     (enabled; needs deployment token + build flag)
+ *   movies → Trakt + TMDB (enabled; need deployment credentials + flags)
+ *          → IMDb suggestions + Cinemeta (DISABLED by default — unverified)
  *   games  → RAWG     (enabled in registry; needs deployment API key —
  *                     no key ships in client code)
- *   books  → Open Library (enabled; interactive use, no bulk harvesting)
+ *          → IGDB     (enabled; needs Twitch credentials + build flag)
+ *   books  → Open Library + Inventaire + BnF + Europeana (enabled)
+ *          → Google Books (enabled; own order-preserving section)
+ *   comics → BnF + Europeana (enabled)
  *
  * LOCAL COVERAGE (Phase 2/3): the approved, clearly-labelled ECHO local
  * catalogue (demo universe + curated starter collections for movies, games
@@ -61,6 +68,14 @@ import {
   bnfProvider,
   traktProvider,
   igdbProvider,
+  tmdbProvider,
+  mangadexProvider,
+  gbooksProvider,
+  europeanaProvider,
+  igdbEnabled,
+  tmdbEnabled,
+  gbooksEnabled,
+  europeanaEnabled,
 } from "../federated/router";
 
 export const demoProvider = new DemoProvider();
@@ -78,6 +93,10 @@ export {
   bnfProvider,
   traktProvider,
   igdbProvider,
+  tmdbProvider,
+  mangadexProvider,
+  gbooksProvider,
+  europeanaProvider,
 };
 
 // re-exported for status display (env-provided key only — nothing built in)
@@ -108,12 +127,31 @@ export function specializedCoverage(types: MediaType[]): Set<MediaType> {
     if (on && types.includes(t)) covered.add(t);
   };
   check("anime", gate("anilist") || gate("kitsu") || gate("madb"));
-  check("manga", gate("anilist") || gate("madb") || gate("bnf"));
-  check("movie", gate("imdb", "cinemeta") || gate("trakt"));
-  check("series", gate("tvmaze") || gate("imdb", "cinemeta") || gate("trakt"));
-  check("game", (gate("rawg") && rawgProvider.isConfigured()) || gate("igdb"));
-  check("book", gate("openlib") || gate("inventaire") || gate("bnf"));
-  check("comics", gate("inventaire") || gate("bnf"));
+  check(
+    "manga",
+    gate("anilist") || gate("madb") || gate("mangadex") || gate("bnf"),
+  );
+  check(
+    "movie",
+    gate("imdb", "cinemeta") || gate("trakt") || (gate("tmdb") && tmdbEnabled()),
+  );
+  check(
+    "series",
+    gate("tvmaze") || gate("imdb", "cinemeta") || gate("trakt") || (gate("tmdb") && tmdbEnabled()),
+  );
+  check("game", (gate("rawg") && rawgProvider.isConfigured()) || (gate("igdb") && igdbEnabled()));
+  check(
+    "book",
+    gate("openlib") ||
+      gate("inventaire") ||
+      gate("bnf") ||
+      (gate("gbooks") && gbooksEnabled()) ||
+      (gate("europeana") && europeanaEnabled()),
+  );
+  check(
+    "comics",
+    gate("inventaire") || gate("bnf") || (gate("europeana") && europeanaEnabled()),
+  );
   return covered;
 }
 
@@ -237,6 +275,18 @@ export async function getTitleByLocalId(localId: string): Promise<MediaItem | nu
         return await traktProvider.getTitle(id);
       case "igdb":
         return await igdbProvider.getTitle(id);
+      case "tmdb-movie":
+        if (!tmdbEnabled()) return null;
+        return await tmdbProvider.getTitle(id, "movie");
+      case "tmdb-series":
+        if (!tmdbEnabled()) return null;
+        return await tmdbProvider.getTitle(id, "tv");
+      case "mangadex":
+        return await mangadexProvider.getTitle(id);
+      case "gbooks":
+        return null; // gbooks records are transient search results (no refresh)
+      case "europeana":
+        return null; // Europeana records are transient search results (no refresh)
       case "bnf":
         return null; // BnF records are transient search results (no refresh)
       case "anilist-manga":
@@ -298,6 +348,10 @@ export async function fetchCandidatePool(opts: {
   const wantBooks = opts.mediaTypes.includes("book") && gate("openlib");
   // Cinemeta pools (movies/series) need BOTH the IMDb-ecosystem gate entries
   const wantCinemeta = gate("cinemeta");
+  // TMDB pools need the registry gate AND the build-time activation flag
+  const wantTmdb = gate("tmdb") && tmdbEnabled() && tmdbProvider.isConfigured();
+  // IGDB pools need the registry gate AND the build-time activation flag
+  const wantIgdb = gate("igdb") && igdbEnabled() && igdbProvider.isConfigured();
 
   if (wantAnime && gate("anilist")) {
     jobs.push(
@@ -336,6 +390,25 @@ export async function fetchCandidatePool(opts: {
         cinemetaCatalog("series", display, limit).then((items) => ({ items, source: "IMDb" })),
       );
     }
+    // TMDB native /discover by genre (movies + TV) — gated, cached upstream
+    if (wantTmdb) {
+      if (opts.mediaTypes.includes("movie")) {
+        jobs.push(
+          tmdbProvider
+            .pool("movie", "discover", limit, g)
+            .then((items) => ({ items, source: "TMDB" }))
+            .catch(() => ({ items: [] as MediaItem[], source: "TMDB" })),
+        );
+      }
+      if (opts.mediaTypes.includes("series")) {
+        jobs.push(
+          tmdbProvider
+            .pool("tv", "discover", limit, g)
+            .then((items) => ({ items, source: "TMDB" }))
+            .catch(() => ({ items: [] as MediaItem[], source: "TMDB" })),
+        );
+      }
+    }
     if (wantGames) {
       jobs.push(rawgByGenre(g, limit, visibility).then((items) => ({ items, source: "RAWG" })));
     }
@@ -351,6 +424,38 @@ export async function fetchCandidatePool(opts: {
   }
   if (opts.mediaTypes.includes("series") && wantCinemeta) {
     jobs.push(cinemetaTop("series", limit).then((items) => ({ items, source: "IMDb" })));
+  }
+  // TMDB native /trending (weekly window) — movies and TV
+  if (wantTmdb) {
+    if (opts.mediaTypes.includes("movie")) {
+      jobs.push(
+        tmdbProvider
+          .pool("movie", "trending", limit)
+          .then((items) => ({ items, source: "TMDB" }))
+          .catch(() => ({ items: [] as MediaItem[], source: "TMDB" })),
+      );
+    }
+    if (opts.mediaTypes.includes("series")) {
+      jobs.push(
+        tmdbProvider
+          .pool("tv", "trending", limit)
+          .then((items) => ({ items, source: "TMDB" }))
+          .catch(() => ({ items: [] as MediaItem[], source: "TMDB" })),
+      );
+    }
+  }
+  // IGDB native pools — top-rated and most-rated games (community-ranked)
+  if (wantIgdb && opts.mediaTypes.includes("game")) {
+    jobs.push(
+      igdbProvider
+        .pool("toprated", limit)
+        .then((items) => ({ items, source: "IGDB" }))
+        .catch(() => ({ items: [] as MediaItem[], source: "IGDB" })),
+      igdbProvider
+        .pool("popular", limit)
+        .then((items) => ({ items, source: "IGDB" }))
+        .catch(() => ({ items: [] as MediaItem[], source: "IGDB" })),
+    );
   }
   if (wantGames) {
     jobs.push(rawgTop(limit, visibility).then((items) => ({ items, source: "RAWG" })));
@@ -488,17 +593,33 @@ export async function fetchComingSoon(opts: {
     opts.mediaTypes.includes("game") && rawgProvider.isConfigured() && gate("rawg");
   const wantAnime = opts.mediaTypes.includes("anime") && gate("anilist");
   const wantManga = opts.mediaTypes.includes("manga") && gate("anilist");
+  // IGDB upcoming releases (native Apicalypse ordering) join the games shelf
+  const wantIgdbUpcoming =
+    opts.mediaTypes.includes("game") && gate("igdb") && igdbEnabled() && igdbProvider.isConfigured();
 
   if (wantGames) jobs.push(rawgUpcoming(limit, visibility));
+  else jobs.push(Promise.resolve([]));
+  if (wantIgdbUpcoming) jobs.push(igdbProvider.pool("upcoming", limit));
   else jobs.push(Promise.resolve([]));
   if (wantAnime) jobs.push(anilistProvider.airingNow(limit, includeMature));
   else jobs.push(Promise.resolve([]));
   if (wantManga) jobs.push(anilistProvider.mangaPublishingNow(limit, includeMature));
   else jobs.push(Promise.resolve([]));
 
-  const [games, airingAnime, publishingManga] = await Promise.all(
-    jobs.map((p) => p.catch(() => [] as MediaItem[])),
-  );
+  const settled = await Promise.all(jobs.map((p) => p.catch(() => [] as MediaItem[])));
+  const rawgGames = settled[0] ?? [];
+  const igdbGames = settled[1] ?? [];
+  const airingAnime = settled[2] ?? [];
+  const publishingManga = settled[3] ?? [];
+  // merge RAWG + IGDB upcoming shelves, dedup by normalized title+year
+  const seenKeys = new Set<string>();
+  const games: MediaItem[] = [];
+  for (const item of [...rawgGames, ...igdbGames]) {
+    const key = `${item.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")}|${item.releaseYear ?? ""}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    games.push(item);
+  }
   return { games, airingAnime, publishingManga };
 }
 

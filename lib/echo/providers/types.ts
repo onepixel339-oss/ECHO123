@@ -3,12 +3,24 @@
  * The rest of the app depends only on the normalized MediaItem model,
  * never on a provider's raw response shapes.
  *
- * Real sources (all fetched client-side, all attributed):
- *  - AniList (graphql.anilist.co)  → anime
+ * Real sources (all attributed, all license-gated per the registry):
+ *  - AniList (graphql.anilist.co)  → anime + manga
+ *  - MADB (mediaarts-db.artmuseums.go.jp) → manga + anime (JP metadata)
+ *  - MangaDex (api.mangadex.org, via server proxy) → manga metadata +
+ *    covers ONLY (never chapter content)
  *  - TVMaze (api.tvmaze.com)       → series
- *  - IMDb suggestions + Cinemeta   → movies (and genre catalogues)
- *  - RAWG (api.rawg.io)            → games   (built-in key; personal key optional)
+ *  - TMDB (api.themoviedb.org, via server proxy) → movies + series,
+ *    artwork + trending/discover pools (attribution: logo + required
+ *    disclaimer in About/Credits)
+ *  - Trakt (api.trakt.tv, via server proxy) → movies + series
+ *  - RAWG (api.rawg.io)            → games   (NO built-in key: the deployment
+ *    provides NEXT_PUBLIC_RAWG_API_KEY; without it RAWG reports unconfigured)
+ *  - IGDB (api.igdb.com, via server proxy) → games
  *  - Open Library (openlibrary.org)→ books   (keyless)
+ *  - Google Books (googleapis.com, via server proxy) → books, rendered in
+ *    their OWN order-preserving section (branding rules)
+ *  - Inventaire / BnF / Europeana  → books (+ comics for BnF/Europeana;
+ *    Europeana requests OPEN-rights items only, public-by-design key)
  * The labelled demo catalogue stays as an offline fallback only.
  */
 

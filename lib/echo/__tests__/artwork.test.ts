@@ -29,7 +29,8 @@ import {
 } from "../providers/trakt";
 import { GET as traktArtworkGet, imageCacheBudgetBytes, traktImageCache } from "../../../app/api/echo/providers/trakt/artwork/route";
 import { NextRequest } from "next/server";
-import { traktProvider } from "../federated/router";
+import { traktProvider, igdbProvider, tmdbProvider, mangadexProvider } from "../federated/router";
+import { normalizeIgdbResults, type IgdbGame } from "../providers/igdb";
 import {
   ARTWORK_MAX_ENTRIES,
   ARTWORK_PERSIST_BUCKET,
@@ -265,6 +266,30 @@ const rawgGameHit = (id: number, name: string, released: string, image: string) 
   parent_platforms: [{ platform: { id: 1, name: "PC", slug: "pc" } }],
   playtime: 12,
   added: 5000,
+});
+
+/** A raw IGDB game row exactly as the server proxy normalizes it. */
+const igdbGameRow = (id: number, name: string, year: number, imageId?: string): IgdbGame => ({
+  id,
+  name,
+  slug: name.toLowerCase().replace(/\s+/g, "-"),
+  summary: "A 2D metroidvania.",
+  first_release_date: Math.floor(Date.UTC(year, 1, 24) / 1000),
+  genres: [{ id: 8, name: "Platform" }],
+  platforms: [{ abbreviation: "PC" }],
+  ...(imageId ? { cover: { image_id: imageId } } : {}),
+});
+
+/** The IGDB proxy's response envelope for a search. */
+const igdbProxySearch = (rows: IgdbGame[]) => ({
+  configured: true,
+  results: normalizeIgdbResults(rows, 10),
+});
+
+/** The IGDB proxy's response envelope for a details (?id=) lookup. */
+const igdbProxyDetails = (row: IgdbGame) => ({
+  configured: true,
+  results: normalizeIgdbResults([row], 1),
 });
 
 const openlibDocHit = (workId: string, title: string, year: number, coverId: number, author: string) => ({
@@ -507,6 +532,317 @@ describe("artwork: RAWG (games)", () => {
     const record = await resolveArtwork(item);
     expect(record).toBeNull();
     expect(callsTo("api.rawg.io")).toBe(0);
+  });
+});
+
+describe("artwork: IGDB (games) — server proxy, both gates, RAWG fallback", () => {
+  beforeEach(() => {
+    // mirror a deployment that ACTIVATED the IGDB proxy — the artwork chain
+    // obeys the same NEXT_PUBLIC_IGDB_ENABLED flag as federated search
+    // routing; the gate tests below toggle it explicitly
+    process.env.NEXT_PUBLIC_IGDB_ENABLED = "1";
+    // bun runs every suite in ONE process: reset the adapter's "not
+    // configured" latch another test may have left set
+    (igdbProvider as unknown as { unconfigured?: boolean }).unconfigured = false;
+  });
+
+  afterEach(() => {
+    delete process.env.NEXT_PUBLIC_IGDB_ENABLED;
+  });
+
+  test("1. a game with an IGDB id receives its correct IGDB cover (one details call, no title search)", async () => {
+    const item = mediaItem({
+      localId: "manual:7",
+      provider: "manual",
+      title: "Whatever the user typed as a working title",
+      mediaType: "game",
+      releaseYear: 2017,
+      externalIds: { igdb: "10320" },
+    });
+    fetchResponder = (url) => {
+      if (url.includes("/api/echo/providers/igdb?id=")) {
+        return igdbProxyDetails(igdbGameRow(10320, "Hollow Knight", 2017, "co1r7a"));
+      }
+      return null; // any title search (or RAWG) → "down" (must not happen)
+    };
+    const record = await resolveArtwork(item);
+    expect(record?.provider).toBe("igdb");
+    expect(record?.providerLabel).toBe("IGDB");
+    expect(record?.via).toBe("external-id");
+    expect(record?.url).toBe("https://images.igdb.com/igdb/image/upload/t_cover_big/co1r7a.jpg");
+    expect(record?.sourceUrl).toBe("https://www.igdb.com/games/hollow-knight");
+    expect(callsTo("/api/echo/providers/igdb")).toBe(1); // exactly the details call
+    expect(callsTo("/api/echo/providers/igdb?")).toBe(1);
+    expect(callsTo("api.rawg.io")).toBe(0); // IGDB won — RAWG never asked
+  });
+
+  test("2. a game without an IGDB id uses STRICT title matching (exact title + year; similar titles and wrong years never match)", async () => {
+    const item = mediaItem({ localId: "echo-demo:hollow-knight", title: "Hollow Knight", mediaType: "game", releaseYear: 2017 });
+    fetchResponder = (url) => {
+      if (url.includes("/api/echo/providers/igdb?")) {
+        return igdbProxySearch([
+          igdbGameRow(555001, "Hollow Knight II", 2025, "coWrong1"), // similar title → never matches
+          igdbGameRow(10320, "Hollow Knight", 2017, "co1r7a"), // the exact match
+          igdbGameRow(555002, "Hollow Knight", 2024, "coWrong2"), // exact title, wrong year → rejected
+        ]);
+      }
+      return null;
+    };
+    const record = await resolveArtwork(item);
+    expect(record?.provider).toBe("igdb");
+    expect(record?.via).toBe("title-match");
+    expect(record?.url).toBe("https://images.igdb.com/igdb/image/upload/t_cover_big/co1r7a.jpg");
+    expect(callsTo("/api/echo/providers/igdb?id=")).toBe(0); // no id lookup without an id
+  });
+
+  test("3. ambiguous title matches are rejected — never another game's cover", async () => {
+    delete process.env.NEXT_PUBLIC_RAWG_API_KEY; // isolate IGDB's verdict
+    const item = mediaItem({ localId: "echo-demo:twin-drift", title: "Twin Drift", mediaType: "game", releaseYear: 2019 });
+    fetchResponder = (url) => {
+      if (url.includes("/api/echo/providers/igdb?")) {
+        // two DISTINCT works sharing the exact title and year
+        return igdbProxySearch([
+          igdbGameRow(700001, "Twin Drift", 2019, "coAaa"),
+          igdbGameRow(700002, "Twin Drift", 2019, "coBbb"),
+        ]);
+      }
+      return null;
+    };
+    const record = await resolveArtwork(item);
+    expect(record).toBeNull(); // ambiguous → no IGDB artwork (generated art stays)
+    expect(callsTo("/api/echo/providers/igdb?")).toBe(1); // IGDB WAS asked and refused to guess
+  });
+
+  test("4. deployment flag OFF (registry still on) → zero IGDB requests, RAWG still serves", async () => {
+    delete process.env.NEXT_PUBLIC_IGDB_ENABLED;
+    const item = mediaItem({ localId: "echo-demo:elden-ring", title: "Elden Ring", mediaType: "game", releaseYear: 2022 });
+    fetchResponder = (url) => {
+      if (url.includes("api.rawg.io/api/games?")) {
+        return { count: 1, results: [rawgGameHit(41494, "Elden Ring", "2022-02-25", "https://media.rawg.io/media/games/elden-ring.jpg")] };
+      }
+      if (url.includes("api.rawg.io/api/games/")) {
+        return rawgGameHit(41494, "Elden Ring", "2022-02-25", "https://media.rawg.io/media/games/elden-ring.jpg");
+      }
+      return null;
+    };
+    const record = await resolveArtwork(item);
+    expect(record?.provider).toBe("rawg");
+    expect(callsTo("/api/echo/providers/igdb")).toBe(0); // the flag blocks every IGDB request
+  });
+
+  test("5. registry gate OFF (flag on) → zero IGDB requests, RAWG still serves", async () => {
+    setProviderToggles({ igdb: false });
+    const item = mediaItem({ localId: "echo-demo:elden-ring-2", title: "Elden Ring", mediaType: "game", releaseYear: 2022 });
+    fetchResponder = (url) => {
+      if (url.includes("api.rawg.io/api/games?")) {
+        return { count: 1, results: [rawgGameHit(41494, "Elden Ring", "2022-02-25", "https://media.rawg.io/media/games/elden-ring.jpg")] };
+      }
+      if (url.includes("api.rawg.io/api/games/")) {
+        return rawgGameHit(41494, "Elden Ring", "2022-02-25", "https://media.rawg.io/media/games/elden-ring.jpg");
+      }
+      return null;
+    };
+    const record = await resolveArtwork(item);
+    expect(record?.provider).toBe("rawg");
+    expect(callsTo("/api/echo/providers/igdb")).toBe(0); // the registry gate blocks every IGDB request
+  });
+
+  test("6. missing IGDB credentials degrade gracefully (not-configured latch, RAWG continues)", async () => {
+    const first = mediaItem({ localId: "echo-demo:celeste", title: "Celeste", mediaType: "game", releaseYear: 2018 });
+    fetchResponder = (url) => {
+      if (url.includes("/api/echo/providers/igdb")) {
+        return { configured: false, results: [] }; // proxy: no credentials on this deployment
+      }
+      if (url.includes("api.rawg.io/api/games?")) {
+        return { count: 1, results: [rawgGameHit(28179, "Celeste", "2018-01-25", "https://media.rawg.io/media/games/celeste.jpg")] };
+      }
+      if (url.includes("api.rawg.io/api/games/")) {
+        return rawgGameHit(28179, "Celeste", "2018-01-25", "https://media.rawg.io/media/games/celeste.jpg");
+      }
+      return null;
+    };
+    const record = await resolveArtwork(first);
+    expect(record?.provider).toBe("rawg"); // fell through, item intact
+    expect(record?.url).toBe("https://media.rawg.io/media/games/celeste.jpg");
+
+    // the adapter latched "not configured": a second game makes NO new IGDB call
+    const callsAfterFirst = callsTo("/api/echo/providers/igdb");
+    const second = mediaItem({ localId: "echo-demo:celeste-2", title: "Celeste", mediaType: "game", releaseYear: 2018 });
+    const secondRecord = await resolveArtwork(second);
+    expect(secondRecord?.provider).toBe("rawg");
+    expect(callsTo("/api/echo/providers/igdb")).toBe(callsAfterFirst); // latch held
+  });
+
+  test("7. an IGDB failure (unavailable / rate-limited / down) never suppresses RAWG", async () => {
+    const item = mediaItem({ localId: "echo-demo:outer-wilds", title: "Outer Wilds", mediaType: "game", releaseYear: 2019 });
+    fetchResponder = (url) => {
+      if (url.includes("/api/echo/providers/igdb")) {
+        return { configured: true, results: [], error: "unavailable" }; // upstream failure
+      }
+      if (url.includes("api.rawg.io/api/games?")) {
+        return { count: 1, results: [rawgGameHit(80994, "Outer Wilds", "2019-05-28", "https://media.rawg.io/media/games/outer-wilds.jpg")] };
+      }
+      if (url.includes("api.rawg.io/api/games/")) {
+        return rawgGameHit(80994, "Outer Wilds", "2019-05-28", "https://media.rawg.io/media/games/outer-wilds.jpg");
+      }
+      return null;
+    };
+    const record = await resolveArtwork(item);
+    expect(record?.provider).toBe("rawg");
+    expect(record?.url).toBe("https://media.rawg.io/media/games/outer-wilds.jpg");
+    expect(callsTo("/api/echo/providers/igdb")).toBe(1); // IGDB was tried, failed, chain walked on
+  });
+
+  test("8. IGDB AND RAWG both failing → the generated fallback stays (null, no crash)", async () => {
+    const item = mediaItem({ localId: "echo-demo:broken-game", title: "No Such Game Exists", mediaType: "game", releaseYear: 2021 });
+    fetchResponder = () => null; // everything "down"
+    const record = await resolveArtwork(item);
+    expect(record).toBeNull(); // → the caller renders the generated ECHO artwork
+  });
+
+  test("9. excluded and previously-failed IGDB image URLs are never returned", async () => {
+    const igdbCover = "https://images.igdb.com/igdb/image/upload/t_cover_big/co1r7a.jpg";
+    const rawgCover = "https://media.rawg.io/media/games/hollow-knight-rawg.jpg";
+    const base = mediaItem({
+      localId: "manual:9",
+      provider: "manual",
+      title: "Hollow Knight",
+      mediaType: "game",
+      releaseYear: 2017,
+      externalIds: { igdb: "10320" },
+    });
+    fetchResponder = (url) => {
+      if (url.includes("/api/echo/providers/igdb?id=")) {
+        return igdbProxyDetails(igdbGameRow(10320, "Hollow Knight", 2017, "co1r7a"));
+      }
+      if (url.includes("/api/echo/providers/igdb?")) {
+        return igdbProxySearch([igdbGameRow(10320, "Hollow Knight", 2017, "co1r7a")]);
+      }
+      if (url.includes("api.rawg.io/api/games?")) {
+        return { count: 1, results: [rawgGameHit(41494, "Hollow Knight", "2017-02-24", rawgCover)] };
+      }
+      if (url.includes("api.rawg.io/api/games/")) {
+        return rawgGameHit(41494, "Hollow Knight", "2017-02-24", rawgCover);
+      }
+      return null;
+    };
+
+    // a. excluded via excludeUrls (the image failed to load in the UI)
+    const byExclude = await resolveArtwork(base, { excludeUrls: [igdbCover] });
+    expect(byExclude?.provider).toBe("rawg"); // IGDB's URL was skipped, not returned
+    expect(byExclude?.url).toBe(rawgCover);
+
+    // b. the session failed-URL set rejects it even without excludeUrls
+    markArtworkUrlFailed(igdbCover);
+    const fresh = mediaItem({
+      localId: "manual:10",
+      provider: "manual",
+      title: "Hollow Knight",
+      mediaType: "game",
+      releaseYear: 2017,
+      externalIds: { igdb: "10320" },
+    });
+    const byFailure = await resolveArtwork(fresh);
+    expect(byFailure?.provider).toBe("rawg");
+    expect(byFailure?.url).toBe(rawgCover);
+  });
+
+  test("10. a failed IGDB IMAGE falls through to the RAWG URL in the load pipeline", async () => {
+    const igdbCover = "https://images.igdb.com/igdb/image/upload/t_cover_big/co1r7a.jpg";
+    const rawgCover = "https://media.rawg.io/media/games/hollow-knight-rawg.jpg";
+    const item = mediaItem({
+      localId: "manual:11",
+      provider: "manual",
+      title: "Hollow Knight",
+      mediaType: "game",
+      releaseYear: 2017,
+      externalIds: { igdb: "10320" },
+    });
+    fetchResponder = (url) => {
+      if (url.includes("/api/echo/providers/igdb?id=")) {
+        return igdbProxyDetails(igdbGameRow(10320, "Hollow Knight", 2017, "co1r7a"));
+      }
+      if (url.includes("/api/echo/providers/igdb?")) {
+        return igdbProxySearch([igdbGameRow(10320, "Hollow Knight", 2017, "co1r7a")]);
+      }
+      if (url.includes("api.rawg.io/api/games?")) {
+        return { count: 1, results: [rawgGameHit(41494, "Hollow Knight", "2017-02-24", rawgCover)] };
+      }
+      if (url.includes("api.rawg.io/api/games/")) {
+        return rawgGameHit(41494, "Hollow Knight", "2017-02-24", rawgCover);
+      }
+      return null;
+    };
+    const result = await resolveLoadableArtwork(item, (url) =>
+      url === igdbCover ? Promise.reject(new Error("image failed")) : Promise.resolve("loaded" as const),
+    );
+    expect(result?.url).toBe(rawgCover); // IGDB's cover failed to LOAD → RAWG's loaded
+    expect(result?.value).toBe("loaded");
+  });
+
+  test("11. with IGDB active, the OTHER media types are untouched (anime, manga, movie, series, book, comics)", async () => {
+    // every non-game type resolves through its own sources and NEVER sends a
+    // request to the IGDB proxy — the chain is per media type
+    const traktItems = normalizeTraktResults([traktSearchRow(922, "Inception", 2010, "tt1375666")], "movie", 8);
+    fetchResponder = (url, init) => {
+      if (url.includes("graphql.anilist.co")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { query?: string };
+        if (body.query?.includes("type: MANGA")) {
+          return {
+            data: {
+              Page: {
+                media: [
+                  {
+                    id: 100,
+                    title: { romaji: "Yotsuba to!", english: "Yotsuba&!", native: "よつばと！" },
+                    startDate: { year: 2003 },
+                    genres: ["Comedy"],
+                    format: "MANGA",
+                    coverImage: { large: "https://s4.anilist.co/file/yotsuba.jpg", extraLarge: "https://s4.anilist.co/file/yotsuba-xl.jpg" },
+                    siteUrl: "https://anilist.co/manga/100",
+                    isAdult: false,
+                  },
+                ],
+              },
+            },
+          };
+        }
+        return { data: { Page: { media: [anilistAnimeHit(1, "Death Note", 2006, "https://s4.anilist.co/file/dn.jpg")] } } };
+      }
+      if (url.includes("api.tvmaze.com/search/shows")) {
+        return [tvmazeShowHit(169, "Breaking Bad", "2008-01-20", "https://static.tvmaze.com/uploads/bb-original.jpg")];
+      }
+      if (url.includes("/api/echo/providers/trakt?")) {
+        return { configured: true, results: traktItems };
+      }
+      if (url.includes("/api/echo/providers/trakt/artwork")) {
+        return { configured: true, found: true, url: "/api/echo/providers/trakt/artwork?id=movie/922" };
+      }
+      if (url.includes("openlibrary.org/search.json")) {
+        const q = new URL(url).searchParams.get("q") ?? "";
+        if (q.includes("Dune")) {
+          return { docs: [openlibDocHit("OL893415W", "Dune", 1965, 832789, "Frank Herbert")], numFound: 1 };
+        }
+        return { docs: [openlibDocHit("OL100000W", "Watchmen", 1987, 555001, "Alan Moore")], numFound: 1 };
+      }
+      return null;
+    };
+
+    const anime = await resolveArtwork(mediaItem({ localId: "mt:anime", title: "Death Note", mediaType: "anime", releaseYear: 2006 }));
+    expect(anime?.provider).toBe("anilist");
+    const manga = await resolveArtwork(mediaItem({ localId: "mt:manga", title: "Yotsuba&!", mediaType: "manga", releaseYear: 2003 }));
+    expect(manga?.provider).toBe("anilist");
+    const movie = await resolveArtwork(mediaItem({ localId: "mt:movie", title: "Inception", mediaType: "movie", releaseYear: 2010 }));
+    expect(movie?.provider).toBe("trakt");
+    const series = await resolveArtwork(mediaItem({ localId: "mt:series", title: "Breaking Bad", mediaType: "series", releaseYear: 2008 }));
+    expect(series?.provider).toBe("tvmaze");
+    const book = await resolveArtwork(mediaItem({ localId: "mt:book", title: "Dune", mediaType: "book", releaseYear: 1965 }));
+    expect(book?.provider).toBe("openlib");
+    const comics = await resolveArtwork(mediaItem({ localId: "mt:comics", title: "Watchmen", mediaType: "comics", releaseYear: 1987 }));
+    expect(comics?.provider).toBe("openlib");
+
+    // the whole multi-type pass never touched the IGDB proxy
+    expect(callsTo("/api/echo/providers/igdb")).toBe(0);
   });
 });
 
@@ -1846,7 +2182,7 @@ describe("Trakt production authentication: headers + failure diagnostics", () =>
     expect(headers["trakt-api-key"]).toBe("test-trakt-key");
     // THE production fix: an explicit User-Agent (Cloudflare edge-blocks
     // UA-less requests; the Workers runtime adds none by itself)
-    expect(headers["User-Agent"]).toBe("ECHO/1.3.0 (https://echo.onepixel339.workers.dev)");
+    expect(headers["User-Agent"]).toBe("ECHO/1.3.1 (https://echo.onepixel339.workers.dev)");
     expect(headers["User-Agent"]).toBe(TRAKT_USER_AGENT);
   });
 
@@ -2045,5 +2381,217 @@ describe("Trakt production authentication: headers + failure diagnostics", () =>
     expect(img.status).toBe(200);
     expect(img.headers.get("Content-Type")).toBe("image/webp");
     expect(img.headers.get("X-Echo-Image-Cache")).toBe("miss");
+  });
+});
+
+/* ---------- expansion chains: TMDB (movie/series), MangaDex (manga) --------- */
+
+describe("artwork: TMDB (movies & series) — proxy, both gates, chained after Trakt/TVMaze", () => {
+  beforeEach(() => {
+    process.env.NEXT_PUBLIC_TMDB_ENABLED = "1";
+    (tmdbProvider as unknown as { unconfigured?: boolean }).unconfigured = false;
+  });
+
+  afterEach(() => {
+    delete process.env.NEXT_PUBLIC_TMDB_ENABLED;
+  });
+
+  const tmdbMovie = (id: number, title: string, year: number, path: string) => ({
+    localId: `tmdb-movie:${id}`,
+    provider: "tmdb",
+    providerId: String(id),
+    mediaType: "movie",
+    format: "film",
+    title,
+    releaseYear: year,
+    posterUrl: `https://image.tmdb.org/t/p/w500${path}`,
+    canonicalUrl: `https://www.themoviedb.org/movie/${id}`,
+    externalIds: { tmdb: String(id) },
+    genres: [],
+    tags: [],
+  });
+
+  test("a movie record with a TMDB id gets its TMDB poster through one details call", async () => {
+    const item = mediaItem({
+      localId: "manual:9",
+      provider: "manual",
+      title: "Working title",
+      mediaType: "movie",
+      releaseYear: 2021,
+      externalIds: { tmdb: "438631" },
+    });
+    fetchResponder = (url) => {
+      if (url.includes("/api/echo/providers/tmdb?id=438631")) {
+        return { configured: true, results: [tmdbMovie(438631, "Dune", 2021, "/dune.jpg")] };
+      }
+      return null;
+    };
+    const record = await resolveArtwork(item);
+    expect(record?.provider).toBe("tmdb");
+    expect(record?.via).toBe("external-id");
+    expect(record?.url).toBe("https://image.tmdb.org/t/p/w500/dune.jpg");
+    expect(record?.sourceUrl).toBe("https://www.themoviedb.org/movie/438631");
+  });
+
+  test("a movie with only an IMDb id resolves through TMDB /find", async () => {
+    const item = mediaItem({
+      localId: "manual:10",
+      provider: "manual",
+      title: "Whatever",
+      mediaType: "movie",
+      releaseYear: 2003,
+      externalIds: { imdb: "tt0266583" },
+    });
+    fetchResponder = (url) => {
+      if (url.includes("/api/echo/providers/tmdb?find=tt0266583")) {
+        return { configured: true, results: [tmdbMovie(12, "Finding Nemo", 2003, "/nemo.jpg")] };
+      }
+      return null;
+    };
+    const record = await resolveArtwork(item);
+    expect(record?.provider).toBe("tmdb");
+    expect(record?.via).toBe("external-id");
+    expect(record?.url).toBe("https://image.tmdb.org/t/p/w500/nemo.jpg");
+  });
+
+  test("TMDB falls back for a series when TVMaze and Trakt have nothing (chain order)", async () => {
+    const item = mediaItem({ localId: "echo-demo: Severance", title: "Severance", mediaType: "series", releaseYear: 2022 });
+    fetchResponder = (url) => {
+      // TVMaze and the Trakt proxy stay "down" — the chain must walk to TMDB
+      if (url.includes("/api/echo/providers/tmdb?")) {
+        return {
+          configured: true,
+          results: [
+            {
+              ...tmdbMovie(95396, "Severance", 2022, "/sev.jpg"),
+              localId: "tmdb-series:95396",
+              mediaType: "series",
+              format: "series",
+              canonicalUrl: "https://www.themoviedb.org/tv/95396",
+            },
+          ],
+        };
+      }
+      return null;
+    };
+    const record = await resolveArtwork(item);
+    expect(record?.provider).toBe("tmdb");
+    expect(record?.url).toBe("https://image.tmdb.org/t/p/w500/sev.jpg");
+    expect(record?.sourceUrl).toBe("https://www.themoviedb.org/tv/95396");
+  });
+
+  test("deployment flag OFF → zero TMDB requests, nothing breaks", async () => {
+    delete process.env.NEXT_PUBLIC_TMDB_ENABLED;
+    const item = mediaItem({ localId: "echo-demo:dune", title: "Dune", mediaType: "movie", releaseYear: 2021 });
+    const record = await resolveArtwork(item);
+    expect(record).toBeNull();
+    expect(callsTo("/api/echo/providers/tmdb")).toBe(0);
+  });
+
+  test("TMDB failure falls through gracefully — never blocks the chain", async () => {
+    const item = mediaItem({
+      localId: "manual:11",
+      provider: "manual",
+      title: "Dune",
+      mediaType: "movie",
+      releaseYear: 2021,
+      externalIds: { tmdb: "438631" },
+    });
+    fetchResponder = () => null; // everything "down"
+    const record = await resolveArtwork(item);
+    expect(record).toBeNull(); // generated artwork stays — no throw
+  });
+});
+
+describe("artwork: MangaDex (manga) — after AniList, no-referrer covers", () => {
+  const mdRow = (id: string, title: string, year: number, fileName: string) => ({
+    localId: `mangadex:${id}`,
+    provider: "mangadex",
+    providerId: id,
+    mediaType: "manga",
+    format: "book",
+    title,
+    releaseYear: year,
+    posterUrl: `https://uploads.mangadex.org/covers/${id}/${fileName}.512.jpg`,
+    canonicalUrl: `https://mangadex.org/title/${id}`,
+    externalIds: { mangadex: id },
+    genres: [],
+    tags: [],
+  });
+
+  beforeEach(() => {
+    (mangadexProvider as unknown as { unconfigured?: boolean }).unconfigured = false;
+  });
+
+  test("a manga with a MangaDex id gets its cover after AniList misses (chain order)", async () => {
+    const item = mediaItem({
+      localId: "echo-demo:one-piece",
+      title: "One Piece",
+      mediaType: "manga",
+      releaseYear: 1997,
+      externalIds: { mangadex: "a1c7c817-4e59-43b7-9365-09675a149a6f" },
+    });
+    fetchResponder = (url) => {
+      if (url.includes("graphql.anilist.co")) {
+        return { errors: [{ message: "not found" }] }; // AniList misses
+      }
+      if (url.includes("/api/echo/providers/mangadex?id=")) {
+        return {
+          configured: true,
+          results: [mdRow("a1c7c817-4e59-43b7-9365-09675a149a6f", "One Piece", 1997, "cover.png")],
+        };
+      }
+      return null;
+    };
+    const record = await resolveArtwork(item);
+    expect(record?.provider).toBe("mangadex");
+    expect(record?.via).toBe("external-id");
+    expect(record?.url).toBe(
+      "https://uploads.mangadex.org/covers/a1c7c817-4e59-43b7-9365-09675a149a6f/cover.png.512.jpg",
+    );
+  });
+
+  test("strict title matching: a similar-title decoy never wins", async () => {
+    // AniList is gated off so MangaDex's verdict decides
+    setProviderToggles({ anilist: false });
+    const item = mediaItem({ localId: "echo-demo:berserk", title: "Berserk", mediaType: "manga", releaseYear: 1989 });
+    fetchResponder = (url) => {
+      if (url.includes("/api/echo/providers/mangadex?")) {
+        return {
+          configured: true,
+          results: [
+            mdRow("md-decoy", "Berserk of Gluttony", 2017, "wrong.png"), // similar title → rejected
+            mdRow("md-real", "Berserk", 1989, "right.png"), // exact match
+          ],
+        };
+      }
+      return null;
+    };
+    const record = await resolveArtwork(item);
+    expect(record?.provider).toBe("mangadex");
+    expect(record?.url).toBe("https://uploads.mangadex.org/covers/md-real/right.png.512.jpg");
+  });
+
+  test("BRANDING: Google Books records never feed artwork (no posterUrl by design)", async () => {
+    const gbooksRecord = mediaItem({
+      localId: "gbooks:yV0rDAAAQBAJ",
+      provider: "gbooks",
+      title: "Moby Dick",
+      mediaType: "book",
+      releaseYear: 1851,
+      // posterUrl deliberately absent — gbooks imagery never leaves its shelf
+      externalIds: { gbooks: "yV0rDAAAQBAJ" },
+    });
+    // record's own posterUrl is unusable → resolver looks for Open Library
+    fetchResponder = (url) => {
+      if (url.includes("openlibrary.org")) {
+        return null; // "down" → generated fallback
+      }
+      return null;
+    };
+    const record = await resolveArtwork(gbooksRecord);
+    // either Open Library would answer (it is down here) or the generated
+    // artwork stays — a gbooks thumbnail must NEVER be the answer
+    expect(record?.provider).not.toBe("gbooks");
   });
 });

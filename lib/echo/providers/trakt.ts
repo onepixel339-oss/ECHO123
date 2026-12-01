@@ -247,7 +247,7 @@ export class TraktProvider implements CatalogueProvider {
  *
  *  The version segment must track package.json (kept honest by
  *  scripts/version-check.ts); the URL lets Trakt identify/allowlist the app. */
-export const TRAKT_USER_AGENT = "ECHO/1.3.0 (https://echo.onepixel339.workers.dev)";
+export const TRAKT_USER_AGENT = "ECHO/1.3.1 (https://echo.onepixel339.workers.dev)";
 
 /** The exact header set every ECHO → api.trakt.tv request carries
  *  (Content-Type, API version, server-side client_id, User-Agent).

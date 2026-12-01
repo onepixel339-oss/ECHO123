@@ -117,6 +117,71 @@ function ProviderStatusChip({ state }: { state: ProviderCallState }) {
 
 /* --------------------------------- result row --------------------------------- */
 
+/** A row inside a separate order-preserving section (Google Books branding
+ *  rule): same layout family as HitRow, plus the PROMINENT per-result link
+ *  to the provider's own page for the book (canonicalUrl) that the branding
+ *  guidelines require next to every book result. */
+function SectionRow({
+  item,
+  inLibrary,
+  onAdd,
+}: {
+  item: MediaItem;
+  inLibrary: boolean;
+  onAdd: (item: MediaItem) => void;
+}) {
+  const { t, lang } = useI18n();
+  const title = lang === "ar" && item.titleAr ? item.titleAr : item.title;
+  return (
+    <li>
+      <div className="flex items-center gap-3 rounded-lg border border-border bg-card p-2 transition hover:border-echo-accent/40">
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+            <span className="min-w-0 flex-1 truncate" title={title}>
+              {title}
+            </span>
+            <MediaTypeIcon type={item.mediaType} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          </p>
+          <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+            {[item.releaseYear, t(`media.${item.mediaType}`), item.creators?.[0]]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          <p className="mt-1 flex flex-wrap items-center gap-1">
+            <a
+              href={item.canonicalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[11px] font-medium text-echo-accent underline decoration-echo-accent/40 underline-offset-2 hover:decoration-echo-accent"
+            >
+              {t("fs.sectionOpenOn", { provider: item.provider === "gbooks" ? "Google Books" : item.provider })}
+            </a>
+          </p>
+        </div>
+        <Button
+          size="sm"
+          variant={inLibrary ? "outline" : "default"}
+          disabled={inLibrary}
+          onClick={() => onAdd(item)}
+          className="shrink-0"
+        >
+          {inLibrary ? (
+            <>
+              <Check className="me-1 h-3.5 w-3.5" aria-hidden />
+              {t("add.inLibrary")}
+            </>
+          ) : (
+            <>
+              <Plus className="me-1 h-3.5 w-3.5" aria-hidden />
+              {t("add.add")}
+            </>
+          )}
+        </Button>
+      </div>
+    </li>
+  );
+}
+
 function HitRow({
   hit,
   inLibrary,
@@ -351,6 +416,12 @@ export function AddTitleDialog() {
   const [page, setPage] = React.useState(1);
   const [mergedHits, setMergedHits] = React.useState<FederatedHit[]>([]);
   const [canLoadMore, setCanLoadMore] = React.useState(false);
+  // Separate order-preserving sections (Google Books branding rule): the
+  // section's items keep the provider's ORIGINAL order, accumulate page by
+  // page, and never enter the merged/re-ranked hit list.
+  const [mergedSections, setMergedSections] = React.useState<
+    { providerId: string; label: string; notice: string; items: MediaItem[] }[]
+  >([]);
 
   const rederive = React.useCallback(() => {
     const snaps = [...pageSnapsRef.current.entries()]
@@ -366,6 +437,30 @@ export function AddTitleDialog() {
       }
     }
     setMergedHits(merged);
+    // sections: append each page's section items in upstream order, dedup by
+    // localId (the provider's own ordering is preserved verbatim)
+    const sectionItems = new Map<string, { label: string; notice: string; items: MediaItem[]; seen: Set<string> }>();
+    for (const [, snap] of snaps) {
+      for (const section of snap.sections ?? []) {
+        const entry =
+          sectionItems.get(section.providerId) ??
+          { label: section.label, notice: section.notice, items: [], seen: new Set<string>() };
+        for (const item of section.items) {
+          if (entry.seen.has(item.localId)) continue;
+          entry.seen.add(item.localId);
+          entry.items.push(item);
+        }
+        sectionItems.set(section.providerId, entry);
+      }
+    }
+    setMergedSections(
+      [...sectionItems.entries()].map(([providerId, s]) => ({
+        providerId,
+        label: s.label,
+        notice: s.notice,
+        items: s.items,
+      })),
+    );
     const last = snaps.at(-1)?.[1] ?? null;
     setSnapshot(last);
     setCanLoadMore(Boolean(last?.canLoadMore));
@@ -387,6 +482,7 @@ export function AddTitleDialog() {
       if (!q.trim()) {
         pageSnapsRef.current = new Map();
         setMergedHits([]);
+        setMergedSections([]);
         setSnapshot(null);
         setSearched(false);
         setSearching(false);
@@ -684,6 +780,45 @@ export function AddTitleDialog() {
                 ))}
               </ul>
             )}
+
+            {/* Google-Books-style separate sections (branding rule):
+                results in the provider's ORIGINAL order, with the required
+                attribution ADJACENT and a prominent per-result provider-page
+                link — never merged into the federated hit list above. */}
+            {searched &&
+              mergedSections
+                .filter((s) => s.items.length > 0)
+                .map((section) => (
+                  <section
+                    key={section.providerId}
+                    aria-label={section.label}
+                    className="mt-2 rounded-lg border border-border/70 bg-secondary/30 p-3"
+                  >
+                    <h4 className="mb-1 flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      <span>{section.label}</span>
+                      <span className="rounded border border-border bg-card px-1.5 py-0.5 text-[9px] font-medium normal-case tracking-normal text-foreground/80">
+                        {t("fs.sectionPoweredBy", { provider: section.label })}
+                      </span>
+                    </h4>
+                    <p className="mb-2 text-[10px] leading-snug text-muted-foreground/80">
+                      {section.notice}
+                    </p>
+                    <ul className="flex flex-col gap-1.5">
+                      {section.items.map((item) => (
+                        <SectionRow
+                          key={item.localId}
+                          item={item}
+                          inLibrary={libraryIds.has(item.localId)}
+                          onAdd={(it) =>
+                            void addTitle(it, { status: "planned" }).then(() =>
+                              toast({ description: t("toast.added") }),
+                            )
+                          }
+                        />
+                      ))}
+                    </ul>
+                  </section>
+                ))}
 
             {/* A2: search pagination — load the next provider result page.
                 Offered only while a paginated provider filled its page. */}

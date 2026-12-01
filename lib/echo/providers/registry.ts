@@ -95,6 +95,10 @@ export interface ProviderRegistryEntry {
 /** Date of the Phase 1 provider review that produced these statuses. */
 const REVIEW_DATE = "2026-11-23";
 
+/** Date of the 2026-11-30 external-catalogue-expansion review (verified
+ *  live against the official terms/API endpoints on this date, UTC). */
+const EXPANSION_REVIEW_DATE = "2026-11-30";
+
 export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = {
   anilist: {
     id: "anilist",
@@ -124,18 +128,18 @@ export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = {
   kitsu: {
     id: "kitsu",
     name: "Kitsu",
-    serves: ["anime"],
+    serves: ["anime", "manga"],
     operations: ["search", "details", "artwork", "catalogue-pools"],
     licenseStatus: "pending",
     statusReason:
-      "Disabled until Kitsu's data-use permissions are verified. No calls are made to kitsu.io.",
+      "Re-evaluated 2026-11-30 against the current Kitsu Terms (kitsu.app/terms, v1.0 2016, still current): §1.3 grants only a personal, revocable license and prohibits displaying Kitsu Content (explicitly including data compilations and images) \"to any other website or web page\", and bars data mining/scraping without express written consent; API use is subject to a separate, unpublished set of terms \"available upon request\". A free non-commercial attributed app is NOT permitted without written permission — Kitsu stays hard-disabled until Kitsu grants it.",
     commercialUse: "unverified",
     storage: { sessionCache: true, persistCatalogData: false, cacheTtlMs: 30 * 60_000 },
     redistribution: false,
     attribution: { required: true, notice: "Data from Kitsu" },
-    termsUrl: "https://kitsu.docs.apiary.io/",
+    termsUrl: "https://kitsu.app/terms",
     apiHosts: [],
-    lastVerified: REVIEW_DATE,
+    lastVerified: EXPANSION_REVIEW_DATE,
     defaultEnabled: false,
     userToggleable: false,
     hardDisabled: true,
@@ -212,14 +216,17 @@ export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = {
     operations: ["search", "details", "artwork", "catalogue-pools"],
     licenseStatus: "restricted",
     statusReason:
-      "Keyless use is impossible: no API key ships in client code. A deployment may provide a key via NEXT_PUBLIC_RAWG_API_KEY. Commercial use is permitted by RAWG's terms for free products under 100K monthly active users with attribution (verified 2026-11-25, rawg.io/apidocs).",
+      "Keyless use is impossible: no API key ships in client code. A deployment may provide a key via NEXT_PUBLIC_RAWG_API_KEY (public-by-design; the free plan is capped at 20,000 requests/month per the official apidocs). RAWG's terms require attribution plus an ACTIVE hyperlink back to RAWG wherever its data/images are shown; the plan display says 'Non-commercial projects only' while the terms text permits free commercial use under 100K monthly active users / 500K page views — the two wordings conflict, so this entry is NOT an unrestricted commercial licence. ECHO uses RAWG strictly non-commercially (re-verified 2026-11-30, rawg.io/apidocs).",
     commercialUse: "permitted",
     storage: { sessionCache: true, persistCatalogData: false, cacheTtlMs: 60 * 60_000 },
     redistribution: false,
-    attribution: { required: true, notice: "Data from RAWG" },
+    attribution: {
+      required: true,
+      notice: "Data from RAWG — attributed per title with an active hyperlink to rawg.io (required by RAWG's terms)",
+    },
     termsUrl: "https://rawg.io/apidocs",
     apiHosts: ["https://api.rawg.io"],
-    lastVerified: "2026-11-25",
+    lastVerified: "2026-11-30",
     defaultEnabled: true,
     userToggleable: true,
     hardDisabled: false,
@@ -247,6 +254,191 @@ export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = {
     userToggleable: true,
     hardDisabled: false,
     cloudSyncPolicy: "reference",
+  },
+  tmdb: {
+    id: "tmdb",
+    name: "TMDB",
+    serves: ["movie", "series"],
+    operations: ["search", "details", "artwork", "catalogue-pools"],
+    licenseStatus: "restricted",
+    statusReason:
+      "TMDB API is free for non-commercial use with mandatory attribution (API Terms of Use ¶3, verified 2026-11-30): ECHO shows the TMDB logo and the required notice — 'This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.' — in the About/Credits section (EN + AR). Data may not be cached longer than 6 months (ECHO caches ≤ 60 min, transient); images are hotlinked from image.tmdb.org with base URL + sizes fetched live from /configuration (never hard-coded); AI/ML use of TMDB content is PROHIBITED by the terms and ECHO performs none. Requires a free Read Access Token (TMDB_READ_ACCESS_TOKEN, server-side proxy — never in browser code) plus the NEXT_PUBLIC_TMDB_ENABLED build flag.",
+    commercialUse: "permitted",
+    storage: { sessionCache: true, persistCatalogData: false, cacheTtlMs: 60 * 60_000 },
+    redistribution: false,
+    attribution: {
+      required: true,
+      notice:
+        "This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.",
+    },
+    termsUrl: "https://www.themoviedb.org/documentation/api/terms-of-use",
+    apiHosts: [],
+    lastVerified: EXPANSION_REVIEW_DATE,
+    defaultEnabled: true,
+    userToggleable: true,
+    hardDisabled: false,
+    cloudSyncPolicy: "reference",
+  },
+  thetvdb: {
+    id: "thetvdb",
+    name: "TheTVDB",
+    serves: ["series", "movie"],
+    operations: ["search", "details", "artwork"],
+    licenseStatus: "pending",
+    statusReason:
+      "Re-evaluated 2026-11-30: TheTVDB's current signup offers a free tier for projects under $50k/year revenue (attribution with a direct link to TheTVDB.com required). NOT enabled: (1) the key requires an owner-side account + project signup; (2) the Terms of Service state in all caps that the API licence grants NO image rights — using images is the app's own responsibility and rights must be secured from content owners; (3) no rate limits are published ('no excessive calls, as determined by us'); (4) the artwork CDN host is unverified. Path to enable: owner registers, confirms the free tier in writing, and accepts the image-rights responsibility. TMDB + Trakt + TVMaze already cover movies/series.",
+    commercialUse: "permitted",
+    storage: { sessionCache: true, persistCatalogData: false, cacheTtlMs: 60 * 60_000 },
+    redistribution: false,
+    attribution: {
+      required: true,
+      notice: "Metadata provided by TheTVDB — direct link to thetvdb.com required",
+    },
+    termsUrl: "https://thetvdb.com/api-information",
+    apiHosts: [],
+    lastVerified: EXPANSION_REVIEW_DATE,
+    defaultEnabled: false,
+    userToggleable: false,
+    hardDisabled: true,
+    cloudSyncPolicy: "none",
+  },
+  mangadex: {
+    id: "mangadex",
+    name: "MangaDex",
+    serves: ["manga"],
+    operations: ["search", "details", "artwork"],
+    licenseStatus: "restricted",
+    statusReason:
+      "MangaDex's Acceptable Usage Policy (verified 2026-11-30, api.mangadex.org/docs) makes the API 'entirely public and free to use' for projects that credit MangaDex, run no ads and no paid services — ECHO qualifies. ECHO uses METADATA + COVER ART ONLY, enforced at the proxy layer: only /manga endpoints are reachable, chapter content and MangaDex@Home are never requested (ECHO is not a reader). Covers load directly from uploads.mangadex.org without a Referer header (MangaDex serves a wrong image to foreign-referer hotlinks); no image is proxied or re-hosted. The proxy sends an honest User-Agent and paces ≤ 5 req/s per the AUP.",
+    commercialUse: "permitted",
+    storage: { sessionCache: true, persistCatalogData: false, cacheTtlMs: 30 * 60_000 },
+    redistribution: false,
+    attribution: {
+      required: true,
+      notice:
+        "Manga metadata and covers from MangaDex — metadata and covers only, never chapter content",
+    },
+    termsUrl: "https://api.mangadex.org/docs/2-limitations/",
+    apiHosts: [],
+    lastVerified: EXPANSION_REVIEW_DATE,
+    defaultEnabled: true,
+    userToggleable: true,
+    hardDisabled: false,
+    cloudSyncPolicy: "reference",
+  },
+  gbooks: {
+    id: "gbooks",
+    name: "Google Books",
+    serves: ["book"],
+    operations: ["search"],
+    licenseStatus: "restricted",
+    statusReason:
+      "Re-admitted 2026-11-30: the earlier rejection cited a '30-day cache refresh' clause that no longer exists in the current Books API terms. Binding obligations (developers.google.com/books/branding) are implemented in the UI: Google Books results render in their OWN section in Google's original order (never re-ranked or intermixed with third-party results), with 'powered by Google' adjacent and a prominent per-result Google Books link (EN + AR); cover thumbnails never leave that shelf (records carry no posterUrl); the owner README provides the rights-holder contact/removal path. Caching follows response cache headers (short, transient). Requires a free API key (GOOGLE_BOOKS_API_KEY, server-side proxy) plus the NEXT_PUBLIC_GBOOKS_ENABLED build flag.",
+    commercialUse: "permitted",
+    storage: { sessionCache: true, persistCatalogData: false, cacheTtlMs: 30 * 60_000 },
+    redistribution: false,
+    attribution: {
+      required: true,
+      notice:
+        "Book results from the Google Books API — shown in their own section in Google's order, powered by Google",
+    },
+    termsUrl: "https://developers.google.com/books/terms",
+    apiHosts: [],
+    lastVerified: EXPANSION_REVIEW_DATE,
+    defaultEnabled: true,
+    userToggleable: true,
+    hardDisabled: false,
+    cloudSyncPolicy: "reference",
+  },
+  loc: {
+    id: "loc",
+    name: "Library of Congress",
+    serves: ["book"],
+    operations: ["search"],
+    licenseStatus: "pending",
+    statusReason:
+      "Evaluated 2026-11-30, NOT integrated: the official loc.gov JSON API is keyless and permissively licensed (US Government work; standard no-endorsement disclaimer), but (1) live verification from the build environment was blocked by an edge 403 — the response shape could not be verified end-to-end here, and (2) LoC's published guidelines ask software programs for 'no more than 10 requests per minute' TOTAL, which is incompatible with ECHO's multi-user federated fan-out (a shared 10/min budget would starve every search). Europeana (CC0 metadata, open CORS, generous quota) now provides the cultural-heritage book coverage this would have added. Revisit only with owner-side live verification and a dedicated low-rate integration.",
+    commercialUse: "permitted",
+    storage: { sessionCache: true, persistCatalogData: false, cacheTtlMs: 60 * 60_000 },
+    redistribution: true,
+    attribution: {
+      required: true,
+      notice: "Library of Congress — no endorsement implied; per-item rights vary",
+    },
+    termsUrl: "https://www.loc.gov/apis/",
+    apiHosts: [],
+    lastVerified: EXPANSION_REVIEW_DATE,
+    defaultEnabled: false,
+    userToggleable: false,
+    hardDisabled: true,
+    cloudSyncPolicy: "none",
+  },
+  europeana: {
+    id: "europeana",
+    name: "Europeana",
+    serves: ["book", "comics"],
+    operations: ["search", "artwork"],
+    licenseStatus: "restricted",
+    statusReason:
+      "Europeana Record API v2 (verified live 2026-11-30): record metadata is CC0 (Data Exchange Agreement); per-item rights are stated in each record (edm:rights). ECHO only requests OPEN-rights items (reusability=open — CC0, Public Domain Mark, CC BY, CC BY-SA) AND re-checks each item's own rights statement before attaching its image (restricted / in-copyright / unknown rights → record without an image), with the per-item rights label and dataProvider credit in the attribution line. Hardening 2026-11-30: the free API key (owner registers at pro.europeana.eu) is a SERVER-ONLY RUNTIME SECRET (EUROPEANA_API_KEY) — all traffic goes through ECHO's server proxy; no NEXT_PUBLIC_* variable carries the key and the browser bundle never sees it. Activation additionally requires the NEXT_PUBLIC_EUROPEANA_ENABLED build flag. On-demand search only: Europeana has no native trending/discover endpoint, so it contributes no Discover pools (nothing invented).",
+    commercialUse: "permitted",
+    storage: { sessionCache: true, persistCatalogData: false, cacheTtlMs: 30 * 60_000 },
+    redistribution: false,
+    attribution: {
+      required: true,
+      notice:
+        "Cultural heritage material from Europeana — credited per item to the providing institution with per-item rights statements",
+    },
+    termsUrl: "https://pro.europeana.eu/page/apis",
+    apiHosts: [],
+    lastVerified: EXPANSION_REVIEW_DATE,
+    defaultEnabled: true,
+    userToggleable: true,
+    hardDisabled: false,
+    cloudSyncPolicy: "reference",
+  },
+  comicvine: {
+    id: "comicvine",
+    name: "Comic Vine",
+    serves: ["comics"],
+    operations: ["search", "details", "artwork"],
+    licenseStatus: "pending",
+    statusReason:
+      "Re-evaluated 2026-11-30 (Comic Vine is now operated by Fandom, Inc.): the API terms allow 'non-commercial use only' (compatible) BUT also say 'Don't build a competing product — We'll take care of being an editable structured data resource. Concentrate on using the data in a unique way' and 'Do not edit, manipulate or reproduce on any other medium', and the operator note on the same page discourages 'collection apps'. ECHO's personal-library tracking of comics overlaps Comic Vine's own user-lists feature, so 'competing product' is genuinely ambiguous for ECHO's product category — NOT demonstrably compatible. Stays disabled pending written clarification from Fandom (their API page invites contact). No key is used and no calls are made.",
+    commercialUse: "prohibited",
+    storage: { sessionCache: true, persistCatalogData: false, cacheTtlMs: 30 * 60_000 },
+    redistribution: false,
+    attribution: { required: true, notice: "Data from Comic Vine — link back required on any page using their data" },
+    termsUrl: "https://comicvine.gamespot.com/api/",
+    apiHosts: [],
+    lastVerified: EXPANSION_REVIEW_DATE,
+    defaultEnabled: false,
+    userToggleable: false,
+    hardDisabled: true,
+    cloudSyncPolicy: "none",
+  },
+  openverse: {
+    id: "openverse",
+    name: "Openverse",
+    serves: ["book", "comics"],
+    operations: ["artwork"],
+    licenseStatus: "pending",
+    statusReason:
+      "Evaluated 2026-11-30 as an optional open-licensed artwork source, NOT enabled: the Openverse API itself is suitable (free, anonymous tier 1,000 req/day, per-image license + creator + source attribution returned, 'made using Openverse, not endorsed' notice required), but Openverse is a KEYWORD IMAGE search — it cannot reliably match an image to a specific WORK, and ECHO's artwork contract forbids guessed artwork ('never guess between similar works', ambiguous matches rejected). Showing an unrelated CC-licensed photo as a book's artwork would misrepresent the work. Openverse itself warns licenses are unverified and users must independently verify. Revisit only with a reliable work-matching signal (e.g. an upstream id-based join).",
+    commercialUse: "permitted",
+    storage: { sessionCache: true, persistCatalogData: false, cacheTtlMs: 30 * 60_000 },
+    redistribution: false,
+    attribution: {
+      required: true,
+      notice: "Made using Openverse — not endorsed or certified by Openverse; per-image license and creator attribution required",
+    },
+    termsUrl: "https://docs.openverse.org/terms_of_service.html",
+    apiHosts: [],
+    lastVerified: EXPANSION_REVIEW_DATE,
+    defaultEnabled: false,
+    userToggleable: false,
+    hardDisabled: true,
+    cloudSyncPolicy: "none",
   },
   wikidata: {
     id: "wikidata",
@@ -490,15 +682,23 @@ export function listProviderRegistry(): ProviderRegistryEntry[] {
   const order = [
     "anilist",
     "kitsu",
+    "mangadex",
     "tvmaze",
     "trakt",
+    "tmdb",
+    "thetvdb",
     "imdb",
     "cinemeta",
     "rawg",
     "igdb",
     "openlib",
+    "gbooks",
     "inventaire",
     "bnf",
+    "europeana",
+    "loc",
+    "comicvine",
+    "openverse",
     "madb",
     "wikidata",
     "echo-demo",
@@ -525,6 +725,16 @@ export function registryIdsForLocalIdPrefix(prefix: string): string[] {
       return ["imdb", "cinemeta"];
     case "rawg":
       return ["rawg"];
+    case "tmdb-movie":
+      return ["tmdb"]; // TMDB movie records (localId tmdb-movie:{id})
+    case "tmdb-series":
+      return ["tmdb"]; // TMDB TV records (localId tmdb-series:{id})
+    case "mangadex":
+      return ["mangadex"];
+    case "gbooks":
+      return ["gbooks"];
+    case "europeana":
+      return ["europeana"];
     case "openlib":
       return ["openlib"];
     case "wikidata":

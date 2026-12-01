@@ -56,6 +56,62 @@
 | `UPSTASH_REDIS_REST_URL` | تخزين مؤقت للطلبات (مش ضروري) | https://upstash.com (مجاني) |
 | `UPSTASH_REDIS_REST_TOKEN` | مع التوكن بتاع Upstash | اختياري |
 
+> **تنبيه أمان:** مفتاح Europeana **لا يجوز** وضعه في أي متغير
+> `NEXT_PUBLIC_*` — هو الآن سر سيرفر فقط (انظر الجدول تحت). المفتاح
+> العام الوحيد المسموح في المتصفح هو مفتاح RAWG.
+
+### متغيرات بوقت البناء مقابل أسرار بوقت التشغيل (مهم جداً)
+
+متحوّلات `NEXT_PUBLIC_*` بيتعملها تضمين (inline) **داخل حزمة المتصفح وقت
+البناء** — لازم تكون موجودة في `.env` **قبل** أمر البناء. أما أسرار
+السيرفر (تحت) فبتتقرا وقت الطلب وممكن تتضيف بأي وقت من غير إعادة بناء.
+
+**أسرار السيرفر (runtime secrets):** اكتبها في Wrangler أو إعدادات
+الاستضافة — عمرها ما تصل للمتصفح:
+
+| السر | الفايدة | ازاي تجيبه |
+|---|---|---|
+| `TRAKT_CLIENT_ID` | أفلام ومسلسلات من Trakt (بروكسي سيرفر) | https://trakt.tv/oauth/applications |
+| `IGDB_CLIENT_ID` + `IGDB_CLIENT_SECRET` | ألعاب من IGDB (بروكسي + Twitch OAuth) | https://api-docs.igdb.com |
+| `TMDB_READ_ACCESS_TOKEN` | أفلام ومسلسلات من TMDB (بروكسي — التوكن عمره ما يوصل للمتصفح) | https://www.themoviedb.org/settings/api → API Read Access Token |
+| `GOOGLE_BOOKS_API_KEY` | كتب من Google Books (بروكسي) | Google Cloud Console → Books API |
+| `EUROPEANA_API_KEY` | كتب وكوميكس من Europeana (بروكسي — المفتاح عمره ما يوصل للمتصفح، والصور بعنصر مفتوح الحقوق فقط) | https://pro.europeana.eu (تسجيل مجاني) |
+
+**أعلام التفعيل (build flags):** لازم تتضبط مع متغيرات البناء:
+
+| العلم | يشغّل |
+|---|---|
+| `NEXT_PUBLIC_TRAKT_ENABLED=1` | Trakt في واجهة البحث |
+| `NEXT_PUBLIC_IGDB_ENABLED=1` | IGDB في واجهة البحث |
+| `NEXT_PUBLIC_TMDB_ENABLED=1` | TMDB في واجهة البحث |
+| `NEXT_PUBLIC_GBOOKS_ENABLED=1` | رفّ Google Books المنفصل |
+| `NEXT_PUBLIC_EUROPEANA_ENABLED=1` | Europeana (كتب + كوميكس) |
+
+**MangaDex محتاج صفر إعدادات** (بدون مفاتيح — البروكسي بيطبّق سياسة
+الاستخدام تلقائياً: بيانات وأغلفة فقط، من غير فصول، مع تحية معدّل الطلبات).
+
+مثال ملف `.env` كامل قبل البناء:
+
+```bash
+NEXT_PUBLIC_RAWG_API_KEY=<مفتاحك>
+NEXT_PUBLIC_TRAKT_ENABLED=1
+NEXT_PUBLIC_IGDB_ENABLED=1
+NEXT_PUBLIC_TMDB_ENABLED=1
+NEXT_PUBLIC_GBOOKS_ENABLED=1
+NEXT_PUBLIC_EUROPEANA_ENABLED=1
+```
+
+ملاحظة مهمة: `integrations` في `/api/health` بتفرّق بوضوح بين ثلاث مستويات
+لكل مزوّد: `credentials` (السر موجود على السيرفر) و`buildFlag` (العلم اتجمّع
+في حزمة المتصفح) و`registryEnabled` (بوابة الترخيص مسموحة) — وجود السر
+لوحده **مش** دليل إن ميزة المزوّد ظهرت في المتصفح. الاختبار الحقيقي
+النهائي: اعمل بحث فعلي في التطبيق المنشور (جرب "Dune" في الأفلام
+و"One Piece" في المانجا). وفيه فحص أعلى: `/api/health?verify=1` بيعمل
+نداء حقيقي واحد لكل مزوّد مضبوط ويقولك `verified: true/false`.
+
+الدليل الكامل للإنتاج: `ECHO_HUMAN_HANDOFF/CLOUDFLARE_SETUP.md` —
+وللتجربة: `docs/runbooks/CLOUDFLARE_STAGING_RUNBOOK.md`.
+
 **ملاحظات مهمة (نسخة 1.3.0):**
 
 - **مفيش أي ذكاء اصطناعي في التطبيق**: ميزات Ask ECHO وTaste Companion

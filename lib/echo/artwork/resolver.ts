@@ -12,7 +12,8 @@
  *        manga  → AniList (MANGA) cover images
  *        movie  → Trakt images (via the caching proxy; deployment key)
  *        series → TVMaze images, then Trakt images
- *        game   → RAWG artwork (deployment key)
+ *        game   → IGDB covers (server proxy; deployment credentials +
+ *                 activation flag), then RAWG artwork (deployment key)
  *        book   → Open Library covers
  *        comics → Open Library covers, high-confidence matches only
  *
@@ -37,8 +38,15 @@ import type { MediaItem } from "../types";
 import { isProviderEnabled, providerEntry } from "../providers/registry";
 import {
   anilistProvider,
+  europeanaEnabled,
+  europeanaProvider,
+  igdbEnabled,
+  igdbProvider,
+  mangadexProvider,
   openLibraryProvider,
   rawgProvider,
+  tmdbEnabled,
+  tmdbProvider,
   tvmazeProvider,
   traktEnabled,
   traktProvider,
@@ -285,7 +293,141 @@ async function traktArtwork(item: MediaItem, exclude: Set<string>): Promise<Artw
   return null;
 }
 
-/* ------------------------------- source: RAWG ------------------------------- */
+/* ------------------------------- source: IGDB -------------------------------- */
+
+/**
+ * IGDB game covers through the server proxy (Twitch OAuth2 credentials stay
+ * server-side). Runs only when BOTH gates pass — the registry license gate
+ * AND the NEXT_PUBLIC_IGDB_ENABLED deployment flag — exactly like the
+ * federated search routing table. An unconfigured, disabled, rate-limited or
+ * failing IGDB never breaks the item: the chain simply walks on to RAWG.
+ */
+async function igdbArtwork(item: MediaItem, exclude: Set<string>): Promise<ArtworkRecord | null> {
+  if (!isProviderEnabled("igdb") || !igdbEnabled()) return null;
+  if (!igdbProvider.isConfigured()) return null; // latch: proxy said "not configured"
+
+  // 1. exact IGDB id — strongest evidence, one details request
+  const igdbId = item.externalIds?.igdb;
+  if (igdbId && /^\d+$/.test(igdbId)) {
+    try {
+      const found = await igdbProvider.getTitle(igdbId);
+      if (found && !excluded(found.posterUrl, exclude)) {
+        return makeRecord(item, found.posterUrl as string, "igdb", "external-id", found.canonicalUrl);
+      }
+    } catch {
+      /* fall through to title matching */
+    }
+  }
+
+  // 2. exact-title matching (ambiguity rejected inside pickUnambiguousArtwork:
+  //    exact normalized title, compatible year, matching media type — never a
+  //    similar-title guess, never another game's artwork)
+  try {
+    const results = await igdbProvider.search(item.title, {
+      mediaTypes: ["game"],
+      limit: 8,
+    });
+    const candidates: ArtworkCandidate[] = results.map((r) => ({
+      item: r.item,
+      provider: "igdb",
+      providerLabel: sourceLabel("igdb"),
+      via: "title-match",
+    }));
+    const picked = pickUnambiguousArtwork(item, candidates, undefined, isUsableArtworkUrl);
+    if (picked && !excluded(picked.candidate.item.posterUrl, exclude)) {
+      return makeRecord(
+        item,
+        picked.candidate.item.posterUrl as string,
+        "igdb",
+        "title-match",
+        picked.candidate.item.canonicalUrl,
+      );
+    }
+  } catch {
+    /* unconfigured / rate-limited / down — next source (RAWG) */
+  }
+  return null;
+}
+
+/* ------------------------------- source: TMDB -------------------------------- */
+
+/**
+ * TMDB posters for movies and series through the server proxy (the Read
+ * Access Token stays server-side). Runs only when BOTH gates pass — the
+ * registry license gate AND the NEXT_PUBLIC_TMDB_ENABLED deployment flag.
+ * Poster base URL + size come from TMDB's live /configuration (never a
+ * hard-coded assumption). An unconfigured, disabled, rate-limited or
+ * failing TMDB never breaks the item: the chain simply walks on.
+ */
+async function tmdbArtwork(item: MediaItem, exclude: Set<string>): Promise<ArtworkRecord | null> {
+  if (!isProviderEnabled("tmdb") || !tmdbEnabled()) return null;
+  if (!tmdbProvider.isConfigured()) return null; // latch: proxy said "not configured"
+  const kind = item.mediaType === "series" ? "tv" : "movie";
+
+  // 1. exact ids: the record's own TMDB providerId, then its IMDb id via /find
+  const idCandidates: { id: string; kind: "movie" | "tv" }[] = [];
+  if (item.provider === "tmdb" && /^\d+$/.test(item.providerId)) {
+    idCandidates.push({ id: item.providerId, kind });
+  }
+  const tmdbId = item.externalIds?.tmdb;
+  if (tmdbId && /^\d+$/.test(tmdbId)) {
+    idCandidates.push({ id: tmdbId, kind });
+  }
+  for (const cand of idCandidates) {
+    try {
+      const found = await tmdbProvider.getTitle(cand.id, cand.kind);
+      if (found && !excluded(found.posterUrl, exclude)) {
+        return makeRecord(item, found.posterUrl as string, "tmdb", "external-id", found.canonicalUrl);
+      }
+    } catch {
+      /* fall through to /find, then title matching */
+    }
+  }
+
+  // 2. IMDb id → TMDB through /find (strongest cross-provider evidence)
+  const imdbId = item.externalIds?.imdb;
+  if (imdbId && /^tt\d{7,8}$/i.test(imdbId)) {
+    try {
+      const found = await tmdbProvider.findByImdbId(imdbId);
+      if (found && !excluded(found.posterUrl, exclude)) {
+        return makeRecord(item, found.posterUrl as string, "tmdb", "external-id", found.canonicalUrl);
+      }
+    } catch {
+      /* fall through to title matching */
+    }
+  }
+
+  // 3. exact-title matching (ambiguity rejected inside pickUnambiguousArtwork:
+  //    exact normalized title, compatible year, matching media type — never
+  //    a similar-title guess, never another work's artwork)
+  try {
+    const results = await tmdbProvider.search(item.title, {
+      mediaTypes: [item.mediaType],
+      limit: 8,
+    });
+    const candidates: ArtworkCandidate[] = results.map((r) => ({
+      item: r.item,
+      provider: "tmdb",
+      providerLabel: sourceLabel("tmdb"),
+      via: "title-match",
+    }));
+    const picked = pickUnambiguousArtwork(item, candidates, undefined, isUsableArtworkUrl);
+    if (picked && !excluded(picked.candidate.item.posterUrl, exclude)) {
+      return makeRecord(
+        item,
+        picked.candidate.item.posterUrl as string,
+        "tmdb",
+        "title-match",
+        picked.candidate.item.canonicalUrl,
+      );
+    }
+  } catch {
+    /* unconfigured / rate-limited / down — next source */
+  }
+  return null;
+}
+
+/* ------------------------------ source: RAWG ------------------------------- */
 
 async function rawgArtwork(item: MediaItem, exclude: Set<string>): Promise<ArtworkRecord | null> {
   if (!isProviderEnabled("rawg") || !rawgProvider.isConfigured()) return null;
@@ -324,6 +466,127 @@ async function rawgArtwork(item: MediaItem, exclude: Set<string>): Promise<Artwo
     }
   } catch {
     /* next source */
+  }
+  return null;
+}
+
+/* ----------------------------- source: MangaDex ------------------------------ */
+
+/**
+ * MangaDex covers for manga records through the server proxy. Both gates
+ * must pass (registry + keyless AUP posture). Covers load from
+ * uploads.mangadex.org — the UI loads these URLs WITHOUT a Referer header
+ * (needsNoReferrerArtwork), because MangaDex serves a wrong image to
+ * foreign-referer hotlinks. METADATA/COVERS ONLY — never chapter content.
+ */
+async function mangadexArtwork(item: MediaItem, exclude: Set<string>): Promise<ArtworkRecord | null> {
+  if (!isProviderEnabled("mangadex")) return null;
+  if (!mangadexProvider.isConfigured()) return null;
+
+  // 1. exact MangaDex id — strongest evidence, one details request
+  const mdId = item.externalIds?.mangadex;
+  if (mdId) {
+    try {
+      const found = await mangadexProvider.getTitle(mdId);
+      if (found && !excluded(found.posterUrl, exclude)) {
+        return makeRecord(item, found.posterUrl as string, "mangadex", "external-id", found.canonicalUrl);
+      }
+    } catch {
+      /* fall through to title matching */
+    }
+  }
+
+  // 2. exact-title matching (ambiguity rejected inside pickUnambiguousArtwork)
+  try {
+    const results = await mangadexProvider.search(item.title, {
+      mediaTypes: ["manga"],
+      limit: 8,
+    });
+    const candidates: ArtworkCandidate[] = results.map((r) => ({
+      item: r.item,
+      provider: "mangadex",
+      providerLabel: sourceLabel("mangadex"),
+      via: "title-match",
+    }));
+    const picked = pickUnambiguousArtwork(item, candidates, undefined, isUsableArtworkUrl);
+    if (picked && !excluded(picked.candidate.item.posterUrl, exclude)) {
+      return makeRecord(
+        item,
+        picked.candidate.item.posterUrl as string,
+        "mangadex",
+        "title-match",
+        picked.candidate.item.canonicalUrl,
+      );
+    }
+  } catch {
+    /* unconfigured / rate-limited / down — next source */
+  }
+  return null;
+}
+
+/* ----------------------------- source: Europeana ----------------------------- */
+
+/**
+ * Europeana OPEN-licensed images (CC0 / Public Domain Mark / CC BY / CC BY-SA
+ * — the search is filtered to reusability=open upstream) for comics records,
+ * with the STRICT gate: both years must be known and agree. Books keep their
+ * Open Library chain; Europeana is the comics fallback after Open Library.
+ */
+async function europeanaArtwork(item: MediaItem, exclude: Set<string>): Promise<ArtworkRecord | null> {
+  if (!isProviderEnabled("europeana") || !europeanaEnabled()) return null;
+
+  // 1. exact Europeana record id
+  const eurId = item.externalIds?.europeana;
+  if (eurId) {
+    try {
+      const results = await europeanaProvider.search(item.title, {
+        mediaTypes: [item.mediaType],
+        limit: 8,
+      });
+      const match = results.find((r) => r.item.externalIds?.europeana === eurId);
+      if (match && !excluded(match.item.posterUrl, exclude)) {
+        return makeRecord(
+          item,
+          match.item.posterUrl as string,
+          "europeana",
+          "external-id",
+          match.item.canonicalUrl,
+        );
+      }
+    } catch {
+      /* fall through */
+    }
+  }
+
+  // 2. strict title/year matching (comics covers must be high-confidence)
+  try {
+    const results = await europeanaProvider.search(item.title, {
+      mediaTypes: [item.mediaType],
+      limit: 8,
+    });
+    const candidates: ArtworkCandidate[] = results.map((r) => ({
+      item: r.item,
+      provider: "europeana",
+      providerLabel: sourceLabel("europeana"),
+      via: "title-match",
+    }));
+    const picked = pickUnambiguousArtwork(
+      item,
+      candidates,
+      { requireYearAgreement: true },
+      isUsableArtworkUrl,
+    );
+    if (picked && !excluded(picked.candidate.item.posterUrl, exclude)) {
+      return makeRecord(
+        item,
+        picked.candidate.item.posterUrl as string,
+        "europeana",
+        "title-match",
+        picked.candidate.item.canonicalUrl,
+      );
+    }
+  } catch {
+    /* unconfigured / rate-limited / down — next source */
   }
   return null;
 }
@@ -396,17 +659,17 @@ function sourceChainFor(item: MediaItem): ArtworkSource[] {
     case "anime":
       return [anilistArtwork];
     case "manga":
-      return [anilistArtwork];
+      return [anilistArtwork, mangadexArtwork];
     case "movie":
-      return [traktArtwork];
+      return [traktArtwork, tmdbArtwork];
     case "series":
-      return [tvmazeArtwork, traktArtwork];
+      return [tvmazeArtwork, traktArtwork, tmdbArtwork];
     case "game":
-      return [rawgArtwork];
+      return [igdbArtwork, rawgArtwork];
     case "book":
       return [openLibraryStandard];
     case "comics":
-      return [openLibraryStrict];
+      return [openLibraryStrict, europeanaArtwork];
     default:
       return [];
   }

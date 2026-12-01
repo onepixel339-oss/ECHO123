@@ -126,10 +126,10 @@ describe("federated category routers (all seven)", () => {
     expect(ids).toEqual(["anilist", "madb"]);
   });
 
-  test("manga routes to AniList (manga path) and MADB; BnF serves books/comics only", () => {
+  test("manga routes to AniList (manga path), MADB and MangaDex; BnF serves books/comics only", () => {
     const jobs = resolveProviderJobs(["manga"]);
     const ids = jobs.map((j) => j.registryId).sort();
-    expect(ids).toEqual(["anilist", "madb"]);
+    expect(ids).toEqual(["anilist", "madb", "mangadex"]);
     // the AniList job for manga is the dedicated MANGA search
     const anilistJob = jobs.find((j) => j.registryId === "anilist")!;
     expect(anilistJob.categories).toEqual(["manga"]);
@@ -192,6 +192,7 @@ describe("license-gate enforcement (default-deny)", () => {
     setProviderToggles({
       anilist: false,
       madb: false,
+      mangadex: false,
       wikidata: false,
       bnf: false,
     });
@@ -999,6 +1000,126 @@ describe("routePreview (routing transparency for the UI)", () => {
     expect(ids).toContain("bnf");
     // wikidata runs ALONGSIDE BnF for comics (suppressWikidata: false)
     expect(ids).toContain("wikidata");
-    expect(rows.every((r) => r.enabled)).toBe(true);
+    // Europeana is routed for comics but unconfigured without a deployment key
+    const europeana = rows.find((r) => r.registryId === "europeana");
+    expect(europeana?.enabled).toBe(false);
+    expect(rows.find((r) => r.registryId === "bnf")?.enabled).toBe(true);
+    expect(rows.find((r) => r.registryId === "wikidata")?.enabled).toBe(true);
+  });
+});
+
+/* ------------------- Google Books sections (branding rule) ------------------ */
+
+describe("federated sections — order-preserving separate shelves", () => {
+  const gbooksVolume = (id: string, title: string): Record<string, unknown> => ({
+    id,
+    volumeInfo: { title, authors: ["Author"] },
+  });
+
+  test("gbooks results land in snapshot.sections, NEVER in the merged hits", async () => {
+    process.env.NEXT_PUBLIC_GBOOKS_ENABLED = "1";
+    responder = (url) => {
+      if (url.includes("/api/echo/providers/gbooks")) {
+        return {
+          configured: true,
+          ordered: true,
+          results: [
+            gbooksVolume("v1", "Dune"),
+            gbooksVolume("v2", "Dune Messiah"),
+          ].map((v) => ({
+            localId: `gbooks:${(v as { id: string }).id}`,
+            provider: "gbooks",
+            providerId: (v as { id: string }).id,
+            mediaType: "book",
+            title: (v as { volumeInfo: { title: string } }).volumeInfo.title,
+            genres: [],
+            tags: [],
+          })),
+        };
+      }
+      return null;
+    };
+    const snap = await runFederatedSearch("dune", { categories: ["book"] });
+    // the section exists with the provider's order preserved
+    expect(snap.sections?.length).toBe(1);
+    const section = snap.sections![0];
+    expect(section.providerId).toBe("gbooks");
+    expect(section.items.map((i) => i.title)).toEqual(["Dune", "Dune Messiah"]);
+    expect(section.isLive).toBe(true);
+    expect(section.notice).toContain("Google Books");
+    // and NO gbooks item leaked into the merged, re-ranked hit list
+    expect(snap.hits.some((h) => h.item.provider === "gbooks")).toBe(false);
+    delete process.env.NEXT_PUBLIC_GBOOKS_ENABLED;
+  });
+
+  test("a failing gbooks proxy degrades gracefully — no section, no failed search", async () => {
+    process.env.NEXT_PUBLIC_GBOOKS_ENABLED = "1";
+    responder = () => null; // every upstream "down"
+    const snap = await runFederatedSearch("neverfoundbook", { categories: ["book"] });
+    expect(snap.sections ?? []).toEqual([]);
+    expect(snap.done).toBe(true);
+    delete process.env.NEXT_PUBLIC_GBOOKS_ENABLED;
+  });
+});
+
+/* --------------------- new identifier namespaces (dedupe) ------------------- */
+
+describe("dedupe — expansion identifier namespaces", () => {
+  const item = (over: Partial<MediaItem>): MediaItem =>
+    ({
+      localId: "x:1",
+      provider: "x",
+      providerId: "1",
+      mediaType: "movie",
+      format: "film",
+      title: "Dune",
+      genres: [],
+      tags: [],
+      ...over,
+    }) as MediaItem;
+
+  test("TMDB ids are namespaced by media type (movie #12 ≠ TV #12)", () => {
+    const movie = item({ externalIds: { tmdb: "12" }, mediaType: "movie" });
+    const tv = item({ externalIds: { tmdb: "12" }, mediaType: "series" });
+    const keys = identifierKeys(movie);
+    expect(keys).toContain("tmdb-movie:12");
+    expect(identifierKeys(tv)).toContain("tmdb-series:12");
+    // the same numeric id in different types is NOT shared merge evidence
+    const shared = identifierKeys(tv).filter((k) => keys.includes(k));
+    expect(shared).toEqual([]);
+  });
+
+  test("mangadex / gbooks / europeana ids register as merge evidence", () => {
+    expect(identifierKeys(item({ externalIds: { mangadex: "md-1" }, mediaType: "manga" }))).toContain("mangadex:md-1");
+    expect(identifierKeys(item({ externalIds: { gbooks: "v1" }, mediaType: "book" }))).toContain("gbooks:v1");
+    expect(identifierKeys(item({ externalIds: { europeana: "/1568/x" }, mediaType: "comics" }))).toContain("europeana:/1568/x");
+  });
+
+  test("conflicting ids in the new namespaces block merges", () => {
+    const a = item({ externalIds: { mangadex: "md-1" }, mediaType: "manga", title: "One Piece" });
+    const b = item({ externalIds: { mangadex: "md-2" }, mediaType: "manga", title: "One Piece" });
+    expect(conflictingIdentifiers(a, b)).toBe(true);
+  });
+
+  test("TMDB ids conflict within a media type but not across types", () => {
+    const m1 = item({ externalIds: { tmdb: "11" }, mediaType: "movie" });
+    const m2 = item({ externalIds: { tmdb: "12" }, mediaType: "movie" });
+    const tv = item({ externalIds: { tmdb: "12" }, mediaType: "series" });
+    expect(conflictingIdentifiers(m1, m2)).toBe(true);
+    expect(conflictingIdentifiers(m1, tv)).toBe(false);
+  });
+
+  test("a shared TMDB id + type merges records from different providers", () => {
+    const input = (provider: string, id: string): DedupInput => ({
+      item: item({ localId: `${provider}:${id}`, provider, providerId: id, externalIds: { tmdb: "438631" } }),
+      providerId: provider,
+      providerLabel: provider,
+      priority: 1,
+      isLive: true,
+    });
+    const hits = dedupeAndMerge([input("tmdb", "438631"), input("trakt", "movie/1")]);
+    expect(hits.length).toBe(1);
+    expect(hits[0].contributions.length).toBe(2);
+    expect(hits[0].confidence).toBe("identifier");
   });
 });

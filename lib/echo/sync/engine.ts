@@ -800,4 +800,4 @@ function defaultDeviceName(): string {
   return "Device";
 }
 
-const APP_VERSION_SYNC = "1.3.0";
+const APP_VERSION_SYNC = "1.3.1";

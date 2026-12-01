@@ -41,15 +41,23 @@ describe("registry shape — every entry carries the required fields", () => {
     expect(ids).toEqual([
       "anilist",
       "kitsu",
+      "mangadex",
       "tvmaze",
       "trakt",
+      "tmdb",
+      "thetvdb",
       "imdb",
       "cinemeta",
       "rawg",
       "igdb",
       "openlib",
+      "gbooks",
       "inventaire",
       "bnf",
+      "europeana",
+      "loc",
+      "comicvine",
+      "openverse",
       "madb",
       "wikidata",
       "echo-demo",
@@ -103,10 +111,10 @@ describe("registry shape — every entry carries the required fields", () => {
 
 describe("default-deny license gate", () => {
   test("unknown provider ids are NEVER enabled (default-deny)", () => {
-    expect(isProviderEnabled("tmdb")).toBe(false);
+    expect(isProviderEnabled("not-a-real-provider")).toBe(false);
     expect(isProviderEnabled("")).toBe(false);
     expect(isProviderEnabled("something-new")).toBe(false);
-    expect(providerEntry("tmdb")).toBeNull();
+    expect(providerEntry("not-a-real-provider")).toBeNull();
   });
 
   test("IMDb suggestions ship DISABLED by default", () => {
@@ -157,7 +165,7 @@ describe("enable/disable behaviour", () => {
 
   test("toggles for unknown providers are ignored by the gate", () => {
     setProviderToggles({ tmdb: true });
-    expect(isProviderEnabled("tmdb")).toBe(false);
+    expect(isProviderEnabled("not-a-real-provider")).toBe(false);
   });
 
   test("hard-gated Kitsu can NEVER be toggled on", () => {
@@ -168,7 +176,7 @@ describe("enable/disable behaviour", () => {
   });
 
   test("normalizeUserToggle refuses unknown providers", () => {
-    expect(normalizeUserToggle("tmdb", true)).toBeNull();
+    expect(normalizeUserToggle("not-a-real-provider", true)).toBeNull();
   });
 
   test("normalizeUserToggle stores the effective value for toggleable providers", () => {
@@ -200,13 +208,13 @@ describe("storage restrictions", () => {
     expect(canPersistCatalogData("openlib")).toBe(false);
     expect(canPersistCatalogData("echo-demo")).toBe(true); // original ECHO data
     expect(canPersistCatalogData("manual")).toBe(true); // user's own records
-    expect(canPersistCatalogData("tmdb")).toBe(false); // unknown → deny
+    expect(canPersistCatalogData("not-a-real-provider")).toBe(false); // unknown → deny
   });
 
   test("session caches are permitted with registry-capped TTLs", () => {
     expect(PROVIDER_REGISTRY.anilist.storage.sessionCache).toBe(true);
     expect(providerCacheTtlMs("anilist")).toBeGreaterThan(0);
-    expect(providerCacheTtlMs("tmdb")).toBe(0); // unknown provider → no caching
+    expect(providerCacheTtlMs("not-a-real-provider")).toBe(0); // unknown provider → no caching
   });
 });
 
@@ -224,7 +232,7 @@ describe("localId prefix → gate mapping", () => {
   });
 
   test("unknown prefixes map to nothing (deny)", () => {
-    expect(refreshGateIdsForPrefix("tmdb")).toEqual([]);
+    expect(refreshGateIdsForPrefix("not-a-real-provider")).toEqual([]);
     expect(refreshGateIdsForPrefix("weird")).toEqual([]);
   });
 });
@@ -286,7 +294,7 @@ describe("cloudSyncPolicy — the four-level per-provider sync posture", () => {
   });
 
   test("unknown ids default-deny to none", () => {
-    expect(cloudSyncPolicyFor("tmdb")).toBe("none");
+    expect(cloudSyncPolicyFor("not-a-real-provider")).toBe("none");
     expect(cloudSyncPolicyFor("")).toBe("none");
   });
 
@@ -298,10 +306,15 @@ describe("cloudSyncPolicy — the four-level per-provider sync posture", () => {
     expect(canPersistCatalogData("anilist")).toBe(false); // and its storage rules are unchanged
   });
 
-  test("RAWG commercial use is permitted (verified 2026-11-25) with the date recorded", () => {
+  test("RAWG commercial use is permitted (re-verified 2026-11-30) with the date recorded, and the attribution notice carries the required active backlink", () => {
     const rawg = providerEntry("rawg")!;
     expect(rawg.commercialUse).toBe("permitted");
-    expect(rawg.lastVerified).toBe("2026-11-25");
+    expect(rawg.lastVerified).toBe("2026-11-30");
+    // RAWG's terms require attribution PLUS an active hyperlink back — the
+    // notice must keep recording that requirement (2026-11-30 re-verification)
+    expect(rawg.attribution.required).toBe(true);
+    expect(rawg.attribution.notice).toContain("active hyperlink");
+    expect(rawg.attribution.notice).toContain("rawg.io");
   });
 
   test("the cloudSyncPolicy accessor reads the registry (single source of truth)", () => {

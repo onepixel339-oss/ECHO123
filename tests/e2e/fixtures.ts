@@ -184,6 +184,33 @@ export async function mockProviders(page: Page): Promise<void> {
     }),
   );
 
+  // expansion providers (2026-11-30) — the isolation contract stays total:
+  // MangaDex is KEYLESS and registry-enabled, so without an intercept it
+  // would reach the real api.mangadex.org through the same-origin proxy.
+  // A valid EMPTY /manga collection keeps it graceful and silent.
+  await page.route("**/api/echo/providers/mangadex*", (route) =>
+    route.fulfill(json({ result: "ok", response: "collection", data: [] })),
+  );
+  // TMDB / Google Books / Europeana proxies stay flag-gated OFF in the e2e
+  // build (no NEXT_PUBLIC_*_ENABLED), but intercept them anyway so no
+  // same-origin proxy request can ever leave the test context.
+  await page.route("**/api/echo/providers/tmdb*", (route) =>
+    route.fulfill(json({ configured: false, results: [] })),
+  );
+  await page.route("**/api/echo/providers/gbooks*", (route) =>
+    route.fulfill(json({ configured: false, results: [] })),
+  );
+  // Europeana is SERVER-PROXIED now (runtime secret never present in
+  // tests → the proxy answers configured:false); intercepted defensively
+  // for the same isolation guarantee, plus the old browser-direct host
+  // pattern kept as belt-and-braces in case a stale bundle ever calls it.
+  await page.route("**/api/echo/providers/europeana*", (route) =>
+    route.fulfill(json({ configured: false, results: [] })),
+  );
+  await page.route("**/api.europeana.eu/**", (route) =>
+    route.fulfill(json({ success: true, items: [] })),
+  );
+
   // poster/artwork hosts → tiny PNG
   await page.route("**/img.example.test/**", (route) =>
     route.fulfill({ status: 200, contentType: "image/png", body: PNG_1PX }),

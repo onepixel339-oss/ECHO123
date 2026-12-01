@@ -7,6 +7,195 @@ feature/stabilization releases, PATCH for fixes. User-data compatibility
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1/).
 
+## [1.3.1] — 2026-11-30 — "Final hardening & verification" (server-secret Europeana, health guardrails, SW no-store guarantee)
+
+The final hardening pass before the owner's API-key setup: the Europeana
+API key moved from a public build variable to a SERVER-ONLY runtime secret,
+per-item image rights are now enforced in code, the public health verify
+endpoint gained double rate-limiting, and the service worker now carries a
+header-based no-store guarantee with behavioural regression tests. No
+provider was removed, no feature was retracted. (Version bumped to 1.3.1 —
+a patch release — so the CHANGELOG/package.json/Settings version-check CI
+gate is green again; the expansion entry below ships in the same release.)
+
+### Changed — security & rights
+
+- **Europeana is now server-proxied with a runtime secret**: all Europeana
+  traffic goes through `/api/echo/providers/europeana`; the key lives in
+  `EUROPEANA_API_KEY` (Cloudflare runtime secret) and NEVER in a
+  `NEXT_PUBLIC_*` variable or browser code (`NEXT_PUBLIC_EUROPEANA_API_KEY`
+  was REMOVED). A `NEXT_PUBLIC_EUROPEANA_ENABLED` build flag gates routing
+  exactly like TMDB/GBooks. A missing secret disables the integration
+  gracefully (`configured:false` → the engine skips it) without affecting
+  any other source. Typed error envelopes classify 401/403, 429, 5xx, and
+  Europeana's body-level `success:false` errors.
+- **Per-item image rights enforced**: an item's preview image is attached
+  ONLY when its own `edm:rights` statement is in Europeana's open set
+  (CC0 / Public Domain Mark / CC BY / CC BY-SA); restricted /
+  in-copyright / unknown rights yield records WITHOUT images, and the
+  attribution keeps the per-item rights label + dataProvider credit.
+
+### Changed — operational guardrails
+
+- **`/api/health?verify=1` is doubly rate-limited**: 1 run/min per IP PLUS
+  a 6 runs/min per-instance global budget — rotating IPs can no longer burn
+  provider quota through the public health endpoint. Europeana joined the
+  three-level integrations report (credentials / buildFlag /
+  registryEnabled) and the verify probes. Responses stay booleans + typed
+  codes only.
+- **Service worker no-store guarantee**: responses carrying
+  `Cache-Control: no-store`/`no-cache` are never written to Cache Storage,
+  regardless of path (header-based second line of defence on top of the
+  provider-proxy path exclusion); cache version bumped to `echo-shell-v5`.
+
+### Added — tests
+
+- `lib/echo/__tests__/sw-nostore.test.ts` — 6 behavioural regression tests
+  running the real `public/sw.js` in a mocked ServiceWorker world: provider
+  proxies never taken over; no-store responses never persisted (including
+  non-provider paths); cacheable API responses still cached and served
+  offline; offline envelope intact.
+- Europeana proxy-route tests (unconfigured, registry-gated, open vs
+  restricted rights, 401/429 envelopes, body-level errors, comics routing)
+  and adapter tests (same-origin proxy only, typed error mapping,
+  deployment-flag routing).
+- Health verify rate-limit regression test (second immediate `?verify=1`
+  call from the same IP → `rate_limited`, zero upstream calls without
+  credentials).
+
+### Fixed
+
+- A leftover "re-verified 2026-12-01" stamp in the RAWG section of
+  `docs/DATA_PROVIDER_COMPLIANCE.md` corrected to the true verification
+  date 2026-11-30 (the rest of the delivery had already been corrected).
+
+
+## [Unreleased — External Catalogue Expansion 01] — 2026-11-30 — "Four new live providers, review fixes, unified attribution"
+
+One integrated delivery on top of Controlled Implementation 01: the full
+external catalogue expansion (four new live providers across movies, manga
+and books/comics), the five mandatory review corrections, federated-search
+and Discover extensions, a bilingual About & Credits area, and the complete
+deployment/compliance documentation set. The app remains completely free,
+non-commercial, ad-free; no bulk harvesting; no image re-hosting; no
+database or dependency changes.
+
+### Added — providers (all behind the registry license gate)
+
+- **TMDB (movies & series)** — server proxy holding the Read Access Token
+  (`TMDB_READ_ACCESS_TOKEN`) server-side; search, details with external
+  IMDb ids, `/find` IMDb-id lookup, artwork (image base URL + size fetched
+  live from `/configuration`, never hard-coded), and native
+  trending/discover pools. Required attribution implemented exactly
+  (logo + the ToU ¶3 disclaimer, English + Arabic, in the new About &
+  Credits area). Cache ≤ 60 min (far inside TMDB's 6-month ceiling); no
+  AI/ML use.
+- **MangaDex (manga)** — metadata + covers ONLY through a scope-restricted
+  server proxy (only `/manga` endpoints are reachable; chapter content and
+  MangaDex@Home are never requested). Honest product User-Agent, serialized
+  ≤5 req/s pacing, credited in About & Credits. Covers load from
+  uploads.mangadex.org with `referrerpolicy="no-referrer"` (MangaDex serves
+  a wrong image to foreign-referer hotlinks).
+- **Google Books (books)** — re-admitted after re-review (the previously
+  cited "30-day cache refresh" clause no longer exists in the current
+  terms). Branding rules implemented: results render in their OWN section
+  in Google's original order (never merged or re-ranked by the federated
+  engine), "powered by Google" adjacent, a prominent per-result Google
+  Books link (EN + AR), and cover thumbnails never leave the attributed
+  shelf (records carry no posterUrl). Server proxy keeps the API key
+  server-side (`GOOGLE_BOOKS_API_KEY` + `NEXT_PUBLIC_GBOOKS_ENABLED`).
+- **Europeana (books & comics)** — server-proxied (runtime secret
+  `EUROPEANA_API_KEY` + `NEXT_PUBLIC_EUROPEANA_ENABLED` flag — see the
+  hardening entry above); only OPEN-rights items requested
+  (reusability=open: CC0 / Public Domain Mark / CC BY / CC BY-SA) with the
+  per-item rights label + dataProvider credit in every record's attribution.
+  On-demand search only (no native discover endpoint — none invented).
+
+### Added — federated search, Discover, artwork
+
+- New routing: movies = Trakt + TMDB (+ IMDb/Cinemeta gated), series =
+  TVMaze + Trakt + TMDB, manga = AniList + MADB + MangaDex, books =
+  Open Library + Inventaire + BnF + Europeana (+ the separate Google Books
+  shelf), comics = BnF + Europeana.
+- New dedupe identifier namespaces: `tmdb` (namespaced by media type —
+  movie #12 ≠ TV #12), `mangadex`, `gbooks`, `europeana`; conflicting ids
+  in the new namespaces block merges.
+- Engine "sections": order-preserving separate shelves for providers whose
+  terms forbid reordering/intermixing (Google Books).
+- Discover pools: TMDB trending (weekly) + genre discover for movies/TV;
+  IGDB top-rated / most-rated / upcoming (native Apicalypse orderings) —
+  RAWG pools, AniList seasonal pools and Open Library shelves unchanged.
+  Providers without native pools (Google Books, Europeana) deliberately
+  contribute none.
+- Artwork chains extended: movies = Trakt → TMDB; series = TVMaze → Trakt
+  → TMDB; manga = AniList → MangaDex; comics = Open Library (strict) →
+  Europeana (strict, open-rights). All existing chains, fallbacks,
+  exclusion and failure-tracking behaviour unchanged.
+- About & Credits area (Settings, EN + AR): TMDB logo + the exact required
+  disclaimer, RAWG attribution with an ACTIVE backlink, TVMaze ShareAlike
+  notice, MangaDex/Google Books/Europeana credits, per-provider terms
+  links — registry-driven (only sources actually enabled are credited).
+
+### Fixed — review findings (Controlled Implementation 01 review)
+
+- **Date integrity**: the mis-stamped future verification dates
+  (2026-12-01) corrected to the true verification date 2026-11-30 (UTC)
+  across the registry, tests and docs; RAWG terms re-verified live on that
+  date.
+- **Production deployment documentation**: `ECHO_HUMAN_HANDOFF/CLOUDFLARE_SETUP.md`
+  rewritten as the owner-facing production handoff (production vs staging
+  workers; runtime secrets vs build-time variables vs public-by-design keys
+  vs feature flags; the consolidated checklist including the REQUIRED real
+  in-app search test). `DEPLOY-AR.md`, the staging runbook and `.env.example`
+  extended with the complete variable classification.
+- **Health diagnostics**: `/api/health` now reports three SEPARATE levels
+  per proxy provider — `credentials` (secret present), `buildFlag` (the
+  NEXT_PUBLIC activation flag was compiled into the bundle),
+  `registryEnabled` (license gate) — and never implies that credential
+  presence proves browser activation. New `GET /api/health?verify=1`
+  performs one real upstream call per configured provider (typed
+  booleans/codes only, rate-limited).
+- **IGDB OAuth classification**: token failures classify by HTTP status
+  (400/401/403 → unauthorized, 429 → rate_limited, 5xx/timeout →
+  unavailable, network → network) instead of a blanket "unauthorized";
+  `getTitle()` propagates typed errors instead of collapsing every failure
+  into an indistinguishable empty result (artwork still falls through to
+  RAWG gracefully).
+- **IGDB request pacing**: `igdbPacing()` is now a concurrency-safe
+  SERIALIZED scheduler (promise chain) — N concurrent callers can never
+  all read the same gap clock and proceed together; the 260 ms gap
+  (4 req/s) holds under any concurrency. The per-instance scope of the
+  in-memory rate budgets is documented honestly (per Worker instance
+  unless UPSTASH KV is configured).
+
+### Compliance — re-evaluations (full matrix in docs/DATA_PROVIDER_COMPLIANCE.md)
+
+- **TheTVDB**: re-evaluated → stays disabled (free tier exists; blocked on
+  owner signup, the all-caps ToS clause granting NO image rights, no
+  published rate limits).
+- **Kitsu**: re-verified → stays hard-disabled (ToS §1.3 bars third-party
+  display of Kitsu Content including data compilations; API terms
+  unpublished).
+- **Comic Vine**: re-evaluated → stays disabled ("competing product" clause
+  genuinely ambiguous for a personal-library tracker; needs written
+  clarification from Fandom).
+- **Openverse**: evaluated → not enabled (keyword image search cannot
+  reliably match a specific work; guessed artwork violates the
+  never-guess contract).
+- **Library of Congress**: evaluated → deferred (live verification blocked
+  from the build environment; the published 10 req/min total budget is
+  incompatible with federated fan-out).
+
+### Tests
+
+- +74 tests (613 → 687): TMDB/MangaDex/GBooks/Europeana normalization,
+  routing, gates and branding compliance; MangaDex scope + no-referrer;
+  serialized IGDB pacing under concurrency; IGDB OAuth classification;
+  getTitle diagnostics; health shape; proxy envelopes for all three new
+  routes; engine sections (order preservation, no leakage into merged
+  hits); new dedupe namespaces; new artwork chains; registry dates and
+  hard-disabled candidates. No existing test weakened or removed.
+
 ## [1.3.0] — 2026-11-28 — "Final scope: username + password, no AI, Settings sync wiring"
 
 The owner's final-delivery decisions (27 Nov 2026 brief), implemented end

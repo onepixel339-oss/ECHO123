@@ -3,7 +3,7 @@
 > This document supersedes all earlier provider/compliance notes for ECHO.
 > Decision gate per spec §9.3: **no provider is enabled in a build unless its
 > registry entry explicitly allows it — default-deny.** The machine-readable
-> source of truth is `src/lib/echo/providers/registry.ts`; this file explains
+> source of truth is `lib/echo/providers/registry.ts`; this file explains
 > it. Last full review: **2026-11-23** (Phase 5 — federated search: Trakt,
 > IGDB, MADB, Inventaire and BnF verified and added; see the Phase 5 section).
 
@@ -29,12 +29,20 @@
 | Provider | Registry id | Serves | License status | Ships | Commercial use | Persistent catalog data | Redistribution | Review date |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | AniList | `anilist` | anime + **manga** | **restricted** — interactive use only | **enabled** | unverified | **no** (session cache only) | no | 2026-11-23 |
-| Kitsu | `kitsu` | anime | **pending** — data-use permissions unverified | **hard-disabled** | unverified | no | no | 2026-11-23 |
+| Kitsu | `kitsu` | anime + manga | **pending** — ToS §1.3 bars third-party display of Kitsu Content (incl. data compilations); written permission required | **hard-disabled** | unverified | no | no | 2026-11-30 |
 | TVMaze | `tvmaze` | series | **restricted** — CC BY-SA, attribution + link back | **enabled** | unverified (CC BY-SA terms) | no | no | 2026-11-23 |
 | **Trakt** | `trakt` | movies & series | **approved** — API Use Policy permits discovery apps; no mirroring | enabled (needs deployment key) | **permitted** (standard tier) | no | no | 2026-11-23 |
+| **TMDB** | `tmdb` | movies & series | **restricted** — free for non-commercial use with mandatory attribution (logo + exact disclaimer in About/Credits, EN+AR); cache ≤ 6 months; AI/ML use prohibited | enabled (needs Read Access Token + build flag) | **permitted** (non-commercial path only) | no | no | 2026-11-30 |
+| TheTVDB | `thetvdb` | series & movies | **pending** — free tier exists (<$50k revenue, attribution required) but owner signup + image-rights acceptance needed | **hard-disabled** | permitted (free tier) | no | no | 2026-11-30 |
+| **MangaDex** | `mangadex` | manga | **restricted** — AUP: free for credited, ad-free projects; metadata + covers ONLY (chapter content never requested; proxy-enforced) | **enabled** (keyless, proxied) | permitted (AUP: no ads, no paid services) | no | no | 2026-11-30 |
+| **Google Books** | `gbooks` | books | **restricted** — branding rules implemented: own section in Google's order, "powered by Google" adjacent, per-result links, no imagery outside the shelf | enabled (needs API key + build flag) | **permitted** (no fees charged) | no | no | 2026-11-30 |
+| Library of Congress | `loc` | books | **pending** — keyless + permissive, but live verification blocked (edge 403) and the published 10 req/min total budget is incompatible with federated fan-out | **hard-disabled** | permitted (US Government work) | no | yes (public domain) | 2026-11-30 |
+| **Europeana** | `europeana` | books & comics | **restricted** — record metadata CC0; ECHO requests only OPEN-rights items (reusability=open) and re-checks each item's own rights before attaching its image; per-item rights + dataProvider credit | **enabled** (needs server-only runtime secret `EUROPEANA_API_KEY` + build flag `NEXT_PUBLIC_EUROPEANA_ENABLED`) | **permitted** | no | no | 2026-11-30 |
+| Comic Vine | `comicvine` | comics | **pending** — non-commercial clause OK but "competing product" clause is genuinely ambiguous for a personal-library tracker (Fandom, Inc.); needs written clarification | **hard-disabled** | prohibited (non-commercial only) | no | no | 2026-11-30 |
+| Openverse | `openverse` | open artwork | **pending** — API suitable (free, per-image license/attribution) but keyword image search cannot reliably MATCH a work; guessed artwork violates the never-guess contract | **hard-disabled** | permitted | no | no | 2026-11-30 |
 | IMDb suggestions | `imdb` | movies & series | **unverified** (undocumented endpoint) | **disabled** (user may enable) | unverified | no | no | 2026-11-23 |
 | Cinemeta · metahub | `cinemeta` | movies & series | **unverified** | **disabled** (user may enable) | unverified | no | no | 2026-11-23 |
-| RAWG | `rawg` | games | **restricted** — key required, no embedded key | enabled (needs deployment key) | **unverified** | no | no | 2026-11-23 |
+| RAWG | `rawg` | games | **restricted** — key required, no embedded key; attribution + active backlink required | enabled (needs deployment key) | **permitted (free-tier thresholds only — see RAWG notes; plan card says non-commercial)** | no | no | 2026-11-30 |
 | **IGDB** | `igdb` | games | **restricted** — free for non-commercial (Twitch DSA); commercial needs partnership | enabled (needs deployment credentials) | unverified | no | no | 2026-11-23 |
 | Open Library | `openlib` | books | **restricted** — interactive use, no bulk harvesting | **enabled** | unverified | no | no | 2026-11-23 |
 | **Inventaire** | `inventaire` | books | **restricted** — interactive use, attribution | **enabled** | permitted (donation encouraged) | no | no | 2026-11-23 |
@@ -135,12 +143,31 @@ attribution requirements.
 - **No ratings**: Wikidata carries no audience scores; records from it are
   stored without any rating provenance (nothing fabricated).
 
-### Kitsu (`kitsu`) — pending verification, hard-disabled
-- **Status**: kitsu.io data-use permissions are not yet verified. The
-  registry entry is `hardDisabled: true`: no calls are made, and users cannot
-  switch it on. Anime search continues via AniList only.
-- **Re-enable condition**: written confirmation of data-use permissions, a
-  registry entry change, and a dated review note below.
+### Kitsu (`kitsu`) — pending verification, hard-disabled (re-verified 2026-11-30)
+
+- Re-verified against the CURRENT Kitsu Terms (https://kitsu.app/terms,
+  "KITSU, INC. TERMS AND CONDITIONS OF USE, Version 1.0, December 1, 2016" —
+  still current; extracted from the production site bundle).
+- **Blocking clause (ToS §1.3, quoted)**: "You may not, under any
+  circumstances, make commercial use of, copy, access or otherwise use
+  Kitsu content available through the Kitsu Services … separate or apart
+  from your use of Kitsu Services … you may not sublicense, alter, adapt,
+  transmit, publicly perform or display, distribute … copy, screen capture,
+  counterfeit or paste content available through Kitsu Content to any other
+  website or web page." Kitsu Content explicitly includes "data
+  compilations" and images.
+- Also: "You may not use data mining, robots, screen scraping, or similar
+  data gathering and extraction tools on this site, except with our express
+  written consent" and "To the extent Kitsu permits the use of Kitsu's API,
+  such use will be subject to a separate set of terms available upon
+  request" (unpublished).
+- Verdict: a free, non-commercial, attributed app is NOT permitted without
+  written permission. Kitsu stays hard-disabled (the earlier decision is
+  vindicated by the current text). The "CC-BY-NC" hypothesis sometimes
+  cited for Kitsu data is disproven — only the SERVER SOFTWARE is
+  Apache-2.0; code is not data.
+- **Path to enable**: request the unpublished API terms / written consent
+  from Kitsu (their Discord #api channel or legal contact).
 
 ### TVMaze (`tvmaze`) — restricted, enabled
 - **Terms**: https://www.tvmaze.com/api — free public API, no key, with a
@@ -173,14 +200,264 @@ attribution requirements.
 ### RAWG (`rawg`) — restricted, enabled in registry, key-gated
 - **Terms**: https://rawg.io/apidocs — API key required.
 - **Key policy (Phase 1)**: the previously embedded project key was removed.
-  A deployment supplies `NEXT_PUBLIC_RAWG_API_KEY` (public-by-design). No key
-  ships in client code, and private credentials are never exposed to the
-  client. Without a key the games catalogue is gracefully unavailable.
-- **Commercial use**: unverified — do not enable commercial features on RAWG
-  data until its applicable terms are confirmed.
+  A deployment supplies `NEXT_PUBLIC_RAWG_API_KEY` (public-by-design — the
+  key travels as a query parameter in the current client-side integration).
+  No key ships in client code, and private credentials are never exposed to
+  the client. Without a key the games catalogue is gracefully unavailable.
+- **Official attribution & backlink requirement** (Terms of Service on
+  rawg.io/apidocs, re-verified 2026-11-30): "Free for personal use as long
+  as you attribute RAWG as the source of the data and/or images and add an
+  active hyperlink from every page where the data of RAWG is used." ECHO
+  satisfies this per title: every RAWG record carries a source chip, the
+  attribution notice and a canonical link to its rawg.io page.
+- **Free-plan request limit** (stated on the official apidocs page):
+  "up to 20,000 requests per month". ECHO's usage pattern (on-demand
+  federated search, cached Discover pools) is far below this, but the
+  limit is the owner's responsibility to monitor on their own key.
+- **Wording discrepancy on RAWG's own pages** (recorded, unresolved): the
+  apidocs **plan display** labels the free plan "Non-commercial projects
+  only", while the **Terms of Service** text on the same page says "Free
+  for commercial use for startups and hobby projects with not more than
+  100,000 monthly active users or 500,000 page views per month. If your
+  project is larger than that, email us at api@rawg.io for commercial
+  terms." Because the two wordings conflict, the registry's
+  `commercialUse: "permitted"` is NOT an unrestricted commercial licence —
+  it records only the free-tier thresholds in the terms text, qualified by
+  the attribution + active-backlink requirement above.
+- **No data redistribution**: "It would not be cool if you used our API to
+  resell our data or make it available for other businesses" — consistent
+  with the registry's `redistribution: false` and session-only caches.
+- **ECHO's use is non-commercial**: ECHO is a free, non-commercial product
+  (no ads, no subscriptions, no paid tiers, no affiliate links). RAWG is
+  used strictly within that posture, so either reading of RAWG's conflicting
+  wording covers ECHO's use.
 - **What ECHO fetches**: search results, detail records (synopsis, developers,
   ESRB, community rating + vote count), most-added genre/tag pools, upcoming
   releases. ESRB-gated by the content-visibility setting.
+
+### TMDB (`tmdb`) — restricted, enabled (added 2026-11-30)
+
+- **Terms verified live 2026-11-30**: https://www.themoviedb.org/documentation/api/terms-of-use
+  (API Terms of Use, updated 2023-10-20) + the developer FAQ + logos page.
+- **Licence**: "Our API is free to use for non-commercial purposes as long
+  as you attribute TMDB as the source of the data and/or images." ECHO is
+  free, ad-free, non-commercial — inside that licence.
+- **Attribution (API ToU ¶3, binding, implemented)**: the TMDB logo is
+  shown in Settings → About & Credits (hotlinked from TMDB's official
+  brand-assets URL, unmodified, less prominent than ECHO's own branding)
+  together with the exact required notice: "This application uses TMDB and
+  the TMDB APIs but is not endorsed, certified, or otherwise approved by
+  TMDB." — rendered in BOTH English and Arabic (the FAQ: "the attribution
+  must be within your application's 'About' or 'Credits' type section").
+- **Caching**: "You must not: Cache, for longer than 6 months, any
+  information obtained through or from TMDB or the TMDB APIs." ECHO's
+  caches are ≤ 60 minutes, transient, no persistence — far inside the cap.
+- **Images**: hotlinking image.tmdb.org is the documented pattern; the
+  image base URL + poster size are fetched from the live `/configuration`
+  endpoint (hourly refresh) — no hard-coded CDN assumption ships in a build.
+- **AI/ML**: the terms prohibit using TMDB Content "in connection with,
+  including for training, a machine learning (ML) or artificial
+  intelligence (AI) based Application". ECHO performs no AI/ML use of
+  TMDB data (and no AI features exist in the app at all).
+- **Access**: free Read Access Token (owner's account) held SERVER-SIDE
+  only (`TMDB_READ_ACCESS_TOKEN` runtime secret + server proxy route);
+  the browser never sees it. Client activation needs the
+  `NEXT_PUBLIC_TMDB_ENABLED=1` BUILD flag.
+- **Operations**: search (movie + TV separately), details with
+  external_ids (IMDb), `/find` IMDb-id lookup, artwork, native
+  `/trending` and `/discover` pools. Canonical URLs are distinct per type
+  (`/movie/{id}` vs `/tv/{id}` — verified live).
+
+### TheTVDB (`thetvdb`) — pending, hard-disabled (re-evaluated 2026-11-30)
+
+- Free tier exists on the current signup page ("Less than $50k per year →
+  Free — requires attribution"); the API itself is reachable and documented
+  (thetvdb.github.io/v4-api, v4.9.0).
+- **Blocking clause (ToS §2, all-caps in the original)**: "THE TERMS OF THE
+  API LICENSE DO NOT GIVE YOU AUTHORIZATION TO USE OR DISPLAY IMAGES,
+  TRAILERS OR PROGRAMMING ASSOCIATED WITH THE API; IF YOU CHOOSE TO USE
+  IMAGES, TRAILERS OR PROGRAMMING, IT IS YOUR RESPONSIBILITY TO SECURE
+  FROM AND PAY TO THE RELEVANT CONTENT OWNERS ANY AND ALL RIGHTS AND
+  PAYMENTS YOU REQUIRE SPECIFIC TO YOUR PRODUCT."
+- Also: no published rate limits ("no excessive calls, as determined by
+  us"); the key requires an owner account + project signup; the artwork
+  CDN host is unverified.
+- **Path to enable** (owner decision): register at thetvdb.com/api-information/signup,
+  confirm the free tier in writing, and explicitly accept the
+  image-rights responsibility. TMDB + Trakt + TVMaze already cover
+  movies/series richly, so nothing is lost by waiting.
+
+### MangaDex (`mangadex`) — restricted, enabled (added 2026-11-30; earlier rejection reversed)
+
+- **Terms verified live 2026-11-30**: https://api.mangadex.org/docs/ — the
+  Acceptable Usage Policy (AUP), re-verified against the live API.
+- **AUP (quoted)**: "We make our API entirely public and free to use
+  exclusively for projects that satisfy the following: 1. You MUST credit
+  MangaDex … 3. You CANNOT run ads or paid services on your website and/or
+  apps." ECHO is free, ad-free, non-commercial and credits MangaDex in
+  About & Credits (EN + AR) — compliant. (The 2026-11-23 rejection was
+  based on the website ToS behind bot verification, not the API's own
+  published usage policy; the current API docs supersede it.)
+- **Scope — metadata + covers ONLY, enforced at the proxy layer**: the
+  proxy allowlists exactly `/manga` and `/manga/{id}`; chapter endpoints
+  and MangaDex@Home (`/at-home/server/…`) are unreachable through ECHO.
+  ECHO is not a manga reader and never loads chapter images (which would
+  additionally trigger the AUP's scanlation-group crediting/removal rules).
+- **Operational rules implemented**: honest product User-Agent
+  ("ECHO/1.3 (cross-media discovery; +repo URL)" — the AUP: "The request
+  MUST have a User-Agent header, and it must not be spoofed"); ≤5 req/s
+  pacing (serialized 200 ms scheduler); no CORS for third-party web apps →
+  all calls go through the server proxy.
+- **Covers**: served by MangaDex itself
+  (`uploads.mangadex.org/covers/{mangaId}/{fileName}.512.jpg`). MangaDex
+  serves a WRONG image to hotlink requests carrying a foreign Referer, so
+  ECHO loads cover URLs with `referrerpolicy="no-referrer"` (a direct
+  request from the user's browser — never proxied or re-hosted; see
+  `needsNoReferrerArtwork`).
+- **Content rating**: safe/suggestive by default, erotica only at the
+  "no ceiling" visibility setting, pornographic NEVER at any level
+  (documented safety floor).
+
+### Google Books (`gbooks`) — restricted, enabled (re-admitted 2026-11-30)
+
+- **Terms verified live 2026-11-30**: https://developers.google.com/books/terms
+  (3 clauses, last modified 2012) + the Branding Guidelines
+  (developers.google.com/books/branding, binding via the general Google
+  APIs ToS §6.b) + developers.google.com/terms.
+- **Why the earlier rejection was reversed**: it cited a "30-day cache
+  refresh" clause that does NOT exist in any current Google Books document
+  (verified absent by full-text search across the current terms, overview,
+  getting-started, using, performance, branding and reference pages).
+  The current caching rule (general ToS §5.e) is cache-header-based — ECHO
+  keeps responses transient (≤30 min) and mirrors nothing.
+- **The binding obligations (Branding Guidelines) and how each is implemented**:
+  - "Your application may display, in response to a user's action, book
+    information obtained from the Google Books API Family" — ECHO's
+    federated search is exactly on-demand, user-initiated display.
+  - "the 'powered by Google' logo must appear adjacent to these results" —
+    the Google Books shelf header carries the adjacent attribution
+    (bilingual "powered by Google" chip + notice). The official logo
+    asset is a hotlink candidate for the owner to place; ECHO ships the
+    text attribution adjacent (documented in the owner checklist).
+  - "Every book result displayed in your application must have a
+    prominent link to … the Google Books page for that book" — every row
+    in the shelf links prominently to its `books.google.com/books?id=…`
+    page (canonicalUrl), EN + AR label.
+  - "You may not reorder or otherwise alter the results returned by the
+    Google Books API Family" + "Google Search Results are not intermixed
+    with third-party results" — Google Books results render in their OWN
+    section in Google's original order; the federated engine routes them
+    to `snapshot.sections`, never into the merged, re-ranked hit list.
+    Legacy batch consumers (Ask ECHO flows, matching) never surface them.
+  - "The Google logo may never appear next to or on the same page with
+    the logos of competing web or other search services" — ECHO renders
+    no other provider logos adjacent to the Google Books section, and the
+    About/Credits entry for Google Books is text-only (no Google logo is
+    placed on the logo-bearing About card).
+  - **Cover imagery never leaves the shelf**: normalized records carry NO
+    posterUrl, so a Google Books thumbnail can never appear in Library,
+    Map or other surfaces where the adjacent attribution could not be
+    guaranteed. Added books resolve artwork through Open Library / the
+    ECHO generated fallback instead.
+  - **Content removal (ToS)**: "You must remove … any content provided
+    through the Books API that is alleged to infringe … upon request from
+    Google. You also will provide contact information that rights holders
+    can use." — records are transient (nothing persisted beyond session
+    caches); the owner's public repo/README is the rights-holder contact
+    path; a removal request results in the record being dropped from
+    caches on the next search.
+- **Access**: free API key (owner's Google Cloud Console, Books API
+  enabled) held SERVER-SIDE (`GOOGLE_BOOKS_API_KEY` runtime secret +
+  server proxy); client activation needs `NEXT_PUBLIC_GBOOKS_ENABLED=1`
+  (build flag). Default quota 1,000 req/day per key.
+- **No Discover contribution**: Google Books has no native trending or
+  discover endpoint, and inventing one from fixed queries would add load
+  without terms support — its Discover contribution is deliberately
+  absent (documented).
+
+### Library of Congress (`loc`) — pending, hard-disabled (evaluated 2026-11-30)
+
+- The official loc.gov JSON API is keyless and permissively licensed (US
+  Government work; the standard no-endorsement disclaimer). NOT integrated:
+  (1) live verification from the build environment was blocked by an edge
+  403 (Cloudflare), so the response shape could not be verified end-to-end;
+  (2) LoC's published guidelines ask software programs for "no more than
+  10 requests per minute" TOTAL — a shared 10/min budget is incompatible
+  with ECHO's multi-user federated fan-out (a single active search burst
+  would starve it). Europeana now provides the cultural-heritage book
+  coverage this would have added, with open CORS and generous quotas.
+- **Path to enable** (owner decision): verify the API from the owner's own
+  network, then design a dedicated low-rate integration (e.g. a
+  request-collapsed server proxy with a long cache), not a federated
+  fan-out member.
+
+### Europeana (`europeana`) — restricted, enabled (added 2026-11-30; server-proxy hardening 2026-11-30)
+
+- **Verified live 2026-11-30** against https://api.europeana.eu (search
+  endpoint, TYPE:TEXT filter, `reusability=open` filter, per-item `rights`,
+  `dataProvider`, `guid` with the API's utm tag, generous rate headers).
+- **Licence**: Europeana's record metadata is CC0 (the Europeana Data
+  Exchange Agreement); each ITEM's rights are separate and stated in
+  `edm:rights`. ECHO requests only OPEN-rights items upstream
+  (`reusability=open` = CC0 / Public Domain Mark / CC BY / CC BY-SA) and
+  the normalizer INDEPENDENTLY re-checks each item's own rights statement
+  before attaching its preview image — restricted / in-copyright / unknown
+  rights yield a record WITHOUT an image (image reuse is decided per item,
+  never assumed). The attribution line carries the per-item rights label
+  plus the dataProvider credit ("Europeana · via {dataProvider} · {rights}").
+- **Attribution**: per-item credit with a link to the item's Europeana page
+  (the `guid` field carries the API's own `utm_source=api` tag — the
+  link-back expectation is built into the API).
+- **Access (hardening 2026-11-30)**: free API key (owner registers at
+  pro.europeana.eu) configured as a SERVER-ONLY RUNTIME SECRET
+  (`EUROPEANA_API_KEY`) — ALL Europeana traffic goes through ECHO's server
+  proxy (`/api/echo/providers/europeana`); NO `NEXT_PUBLIC_*` variable
+  carries the key and the browser bundle never sees it. Activation
+  additionally requires the `NEXT_PUBLIC_EUROPEANA_ENABLED` build flag.
+  Without the secret the proxy answers `{configured:false}` and the
+  integration disables itself gracefully — no other source is affected.
+- **Scope**: on-demand SEARCH (+ comics artwork with strict title/year
+  matching, OPEN-rights images only). Europeana has no native
+  trending/discover endpoint, so it contributes NO Discover pools —
+  nothing invented.
+
+### Comic Vine (`comicvine`) — pending, hard-disabled (re-evaluated 2026-11-30)
+
+- Current terms (comicvine.gamespot.com/api/, operated by Fandom, Inc.):
+  "Non-commercial use only … Commercial use will result in your API key
+  being revoked" (compatible with ECHO) — BUT also "Don't build a
+  competing product — We'll take care of being an editable structured data
+  resource. Concentrate on using the data in a unique way", "Don't
+  redistribute in another form — Do not edit, manipulate or reproduce on
+  any other medium", and the operator note: "Don't just steal it and build
+  some crappy collection app."
+- **The unresolved clause**: ECHO is a cross-media discovery + personal
+  library tracker; its comic tracking overlaps Comic Vine's own user-lists
+  feature. Whether that makes ECHO a "competing product" under their terms
+  is genuinely ambiguous — and per ECHO's decision standard, ambiguity is
+  never silently approved. Disabled, no key used, no calls made.
+- **Path to enable**: written clarification from Fandom (their API page
+  invites contact: "build something awesome, contact us … and let's figure
+  out a way to work together").
+
+### Openverse (`openverse`) — pending, hard-disabled (evaluated 2026-11-30)
+
+- The Openverse API itself is suitable (free, anonymous tier 1,000 req/day;
+  every image returns license + creator + source attribution; ToS requires
+  the notice "prominently indicate that it was made using Openverse but is
+  not endorsed or certified by Openverse"; commercial use reserved for
+  heavy/commercial tiers).
+- **Why it is NOT enabled**: Openverse is a KEYWORD IMAGE search — it
+  cannot reliably match an image to a specific WORK, and ECHO's artwork
+  contract forbids guessed artwork ("AMBIGUOUS matches are rejected —
+  never guess between similar works"). Showing an unrelated CC-licensed
+  photo as a book's artwork would misrepresent the work. Openverse itself
+  states it "does not verify its licensing status" and users "are
+  responsible for independently verifying" — a per-item rights check ECHO
+  cannot perform at search time.
+- **Path to enable**: only with a reliable work-matching signal (e.g. an
+  upstream id-based join), plus per-image license + creator attribution
+  rendering and the non-endorsement notice.
 
 ### Open Library (`openlib`) — restricted, enabled
 - **Terms**: https://openlibrary.org/developers/api — Internet Archive's open
@@ -198,12 +475,12 @@ attribution requirements.
   approximate and labelled. No copyrighted artwork is bundled (placeholder
   art is generated on-device).
 - Composition (Phase 2): the demo universe **plus the curated movie starter
-  collection** (`src/lib/echo/data/curatedMovies.ts`) — ~50 recognisable
+  collection** (`lib/echo/data/curatedMovies.ts`) — ~50 recognisable
   classics across decades (1920s–2010s), countries and genres.
 - Composition (Phase 3): **plus the curated games starter collection**
-  (`src/lib/echo/data/curatedGames.ts`, ids `cg-*`, ~35 titles across
+  (`lib/echo/data/curatedGames.ts`, ids `cg-*`, ~35 titles across
   1972–2022, arcade to modern, eight developer regions) **and the curated
-  books starter collection** (`src/lib/echo/data/curatedBooks.ts`, ids
+  books starter collection** (`lib/echo/data/curatedBooks.ts`, ids
   `cb-*`, ~35 works across 1605–2011, ten languages, including Arabic
   literature for the Arabic UI). Editorial rules for all curated
   collections:
@@ -258,9 +535,9 @@ attribution requirements.
 | --- | --- | --- | --- |
 | Grand Comics Database (comics.org) | comics | CC BY-SA 4.0 (per-page footers: "licensed under a Creative Commons Attribution-ShareAlike 4.0 International License") | **CONDITIONAL** — attribution + ShareAlike obligations on the DATA; also no public REST API (database dumps only). Not integrated: a live adapter is impossible and a dump import would need a ShareAlike-compliant release plan first. |
 | Project Gutenberg | books | Texts are public domain (US); robot policy restricts automated access; official access is via offline catalog downloads; no JSON API | **CONDITIONAL** — usable via the official offline catalog, but the site was in maintenance at review time so current terms could not be re-verified from the source. NOT integrated as a provider. ECHO ships an original-content shard of 22 public-domain classics with links to gutenberg.org (facts + original descriptions only). |
-| MangaDex | manga | Terms page behind bot verification; service hosts fan translations | **UNVERIFIED/REJECTED** — no verifiable metadata license; content rights are questionable for a commercial-leaning product. Never called. |
+| MangaDex | manga | Re-evaluated 2026-11-30 against the official API docs (api.mangadex.org) Acceptable Usage Policy | **REVERSED → INTEGRATED (metadata + covers only)** — the AUP makes the API "entirely public and free to use" for credited, ad-free projects. ECHO never touches chapter content (proxy-enforced allowlist of /manga endpoints only). See the MangaDex section below. |
 | MyAnimeList API | anime/manga | API requires per-application approval; terms restrict unapproved clients | **REJECTED** — no approval; never called. |
-| Comic Vine | comics | API key required; terms restrict use to non-commercial/aligned purposes | **REJECTED** — conflicts with intended use; never called. |
+| Comic Vine | comics | Re-evaluated 2026-11-30 (Fandom, Inc.): "Non-commercial use only" + "Don't build a competing product — We'll take care of being an editable structured data resource" + operator note discouraging "collection apps" | **STILL REJECTED (ambiguity, not capability)** — ECHO's comic personal-library tracking overlaps Comic Vine's user-lists feature, so "competing product" is genuinely ambiguous for ECHO's product category. Revisit only with written clarification from Fandom. Never called. |
 
 Unknown permission is a status, not an approval. Each of the above requires
 an explicit registry entry change plus a dated note here before any use.
@@ -273,7 +550,7 @@ an explicit registry entry change plus a dated note here before any use.
 ## Phase 5 — Federated search: verified providers, connections and limits
 
 ECHO searches the providers live, on demand, through a category-routed
-federated engine (`src/lib/echo/federated/`). **No provider's catalogue is
+federated engine (`lib/echo/federated/`). **No provider's catalogue is
 copied, mirrored or persisted**: results are transient in memory (session
 caches only, TTL-capped per registry entry), and IndexedDB stays reserved
 for the user's own library and ECHO's approved local content.
@@ -300,6 +577,21 @@ inside the server routes; deployments additionally set
 client adapters (without the flags, the adapters never call the proxy — the
 providers simply report "needs a deployment key").
 
+**Expansion additions (2026-11-30):** TMDB — server proxy
+(`/api/echo/providers/tmdb`, `TMDB_READ_ACCESS_TOKEN` server-only, browser
+never sees the token; poster URLs point at image.tmdb.org). MangaDex —
+server proxy (`/api/echo/providers/mangadex`, keyless; ONLY `/manga`
+endpoints reachable; covers hotlinked from uploads.mangadex.org with
+no-referrer). Google Books — server proxy (`/api/echo/providers/gbooks`,
+`GOOGLE_BOOKS_API_KEY` server-only; results render in a separate
+order-preserving shelf). Europeana — server proxy
+(`/api/echo/providers/europeana`, `EUROPEANA_API_KEY` server-only runtime
+secret; per-item open-rights check before any image is attached).
+MangaDex/TMDB/IGDB/Trakt/GBooks/Europeana proxies send NO CORS-eligible
+credentials; the CSP connect-src allowlist is generated from the registry
+`apiHosts` and gained no new origin in the hardening (Europeana traffic is
+same-origin through the proxy).
+
 ### Rate limits and restrictions (as documented/observed, 2026-11-23)
 
 | Provider | Documented limit | ECHO behaviour |
@@ -312,7 +604,12 @@ providers simply report "needs a deployment key").
 | Inventaire | unspecified (fair use, unique User-Agent requested) | 2 requests per search (search + claims); 30-min cache |
 | BnF | unspecified (SRU; can take 15–20 s under load — verified live) | 1 request per search; 60-min cache; 22 s independent timeout |
 | Trakt | ~500 GET / 5 min per client_id + `Retry-After` | proxy: 30 req/min per IP, 300/min global, 10-min cache |
-| IGDB | 4 req/s per token | proxy: 260 ms spacing + 30 req/min per IP + 240/min global |
+| IGDB | 4 req/s per token | proxy: CONCURRENCY-SAFE serialized 260 ms scheduler + 30 req/min per IP + 240/min per-instance (per-instance without KV — documented limitation, not a deployment-wide cap) |
+| RAWG | free plan: "up to 20,000 requests per month" (apidocs plan display) | on-demand search + cached pools (60-min TTL, registry-capped); the monthly quota is the owner's key budget |
+| TMDB | ~40 req/s soft ceiling (429 must be respected) | proxy: 30 req/min per IP, 300/min per-instance, 60-min cache (far inside the 6-month ceiling); image base URL from live /configuration |
+| MangaDex | AUP: ~5 req/s per IP; honest User-Agent REQUIRED; no CORS for web apps | proxy: serialized 200 ms scheduler + 30 req/min per IP + 240/min per-instance; product User-Agent; /manga endpoints only |
+| Google Books | default 1,000 req/day per key (Cloud Console) | proxy: 30 req/min per IP, 240/min per-instance, 30-min cache |
+| Europeana | generous per-key quota (demo project measured 1M/hour) | server proxy: 30 req/min per IP + 240/min per-instance, 30-min cache; on-demand search only; per-item open-rights image check |
 
 The engine additionally applies **per-provider cooldowns** on HTTP 429
 (honoring `Retry-After`): a rate-limited provider is skipped (status
@@ -324,15 +621,15 @@ failing, timing out or being rate-limited never blocks the others.
 | Source | Verdict | Reason (verified) |
 | --- | --- | --- |
 | Grand Comics Database (GCD) | **blocked** | No public API host (`api.comics.org` does not resolve); `/api/` endpoints sit behind Cloudflare bot protection and return **no CORS headers** (browser-direct impossible); the wiki states anonymous API access is "for testing only" (30 req/h) and may be disabled; registered tier needs Basic-Auth credentials; data format explicitly unstable. Comics coverage is served by Wikidata + BnF instead. |
-| Comic Vine | **rejected** | "The API is strictly for non-commercial use only. Commercial use will result in your API key being revoked." (comicvine.gamespot.com/api) + key required. |
-| Google Books | **rejected** | Google Books API ToS: charging users requires separate written permission; data attribution/removal obligations; caching restrictions. Books are covered by Open Library, Inventaire, BnF and Wikidata. |
+| Comic Vine | **rejected (2026-11-30 re-review)** | Non-commercial clause compatible, but "Don't build a competing product" + "Do not edit, manipulate or reproduce on any other medium" + the operator note about "collection apps" leave ECHO's comic-tracking category genuinely ambiguous. Disabled pending written clarification from Fandom. |
+| Google Books | **RE-ADMITTED 2026-11-30 (restricted)** | The earlier rejection cited a "30-day cache refresh" clause that no longer exists in the current 3-clause terms. The binding obligations are the Branding Guidelines, all implemented: results in their OWN section in Google's order (never re-ranked or intermixed), "powered by Google" adjacent, a prominent Google Books link on every result (EN+AR), cover thumbnails never leave the attributed shelf (records carry no posterUrl), and the owner README is the rights-holder contact/removal path. Server proxy keeps the key server-side. |
 | VNDB | **rejected** | "This service is free for non-commercial use" + separate Data License restrictions (api.vndb.org/kana). |
 | Bangumi (bgm.tv) | **not integrated** | API docs primarily Chinese; access-token oriented; server AGPL; no verified third-party/commercial-use permission for catalog reuse. |
 | MangaUpdates | **not integrated** | community-contributed data without verified licensing permission for third-party catalog reuse. |
 | MangaBaka | **not integrated** | unofficial aggregator site; no public API or documented licensing. |
 | Metron (metron.cloud) | **not integrated** | no verified API terms/licensing found for third-party reuse; comics covered by approved sources. |
 | AniList | **kept, restricted** | interactive use only; no persistence of catalog data; rate limit currently degraded to 30/min. |
-| RAWG | **kept, restricted** | works only with a deployment-provided key; commercial use stays unverified. |
+| RAWG | **kept, restricted** | works only with a deployment-provided key; attribution + active backlink required; free plan capped at 20,000 requests/month; commercial use only within the terms-text thresholds (plan card says "non-commercial") — ECHO uses it non-commercially. |
 
 ### Artwork rights (unchanged strategy, restated for Phase 5)
 
@@ -390,7 +687,7 @@ Ambiguous cases — several distinct plausible works — are **not** linked: the
 entry keeps its own record and is flagged for review (Settings → the entry's
 "attach artwork" panel shows the candidates). Regression fixtures for
 seasons, remakes, editions, translations and same-title unrelated works live
-in `src/lib/echo/__tests__/matchFixtures.ts`.
+in `lib/echo/__tests__/matchFixtures.ts`.
 
 ## Catalog schema (IndexedDB v3) and export compatibility
 
@@ -420,7 +717,11 @@ records plus provider references — no secrets, no image URLs.
 
 | Date | Reviewer | Change |
 | --- | --- | --- |
+| 2026-11-30 | Final hardening pass (ECHO) | **Europeana moved to a server-only runtime secret**: the free API key is now `EUROPEANA_API_KEY` (Cloudflare runtime secret) reached exclusively through the `/api/echo/providers/europeana` server proxy — the previous `NEXT_PUBLIC_EUROPEANA_API_KEY` build variable was REMOVED (no API key for Europeana may ever appear in a `NEXT_PUBLIC_*` variable or in browser code); a `NEXT_PUBLIC_EUROPEANA_ENABLED` build flag now gates routing; a missing secret disables the integration gracefully without affecting any other source. **Per-item rights hardening**: the normalizer now attaches an item's preview image ONLY when the item's own `edm:rights` statement is in Europeana's open set (CC0 / Public Domain Mark / CC BY / CC BY-SA); restricted / in-copyright / unknown rights yield records without images (previously any present rights field allowed the image). **Health endpoint hardening**: `?verify=1` is now DOUBLY rate-limited (per-IP 1/min + a 6/min per-instance global budget — IP rotation can no longer burn provider quota through the public health endpoint); europeana added to the three-level integrations report and to the verify probes. **Service worker hardening**: responses carrying `Cache-Control: no-store`/`no-cache` are never written to Cache Storage regardless of path (header-based second line of defence on top of the provider-proxy path exclusion); cache version bumped to v5; behavioural regression tests added (sw-nostore.test.ts) proving provider proxies are never taken over, no-store responses are never persisted, and offline behaviour for cacheable endpoints is intact. **Date fix**: a leftover "re-verified 2026-12-01" stamp in the RAWG section corrected to the true verification date 2026-11-30. |
 | 2026-11-23 | Phase 1 authorization (ECHO) | Registry introduced; default-deny gate; IMDb/Cinemeta disabled by default; Kitsu hard-disabled pending verification; embedded RAWG key removed; AniList no-persistence policy; TVMaze ShareAlike posture documented; Open Library interactive-use constraints; sample catalogue approved; IndexedDB v2 catalog schema; identity-resolution rewrite (no substring auto-links). |
 | 2026-11-23 | Phase 2 authorization (ECHO) | Local coverage: curated movie starter collection added to the approved local catalogue (original descriptions, no ratings/awards/runtimes, ids `cm-*`); per-type local fill in search + Discover pools when no enabled live provider covers a type; Discover starter shelves for fresh libraries; registry entry renamed "ECHO local catalogue" with `catalogue-pools` operation; vocab additions (western/musical genres, 3 tags). |
 | 2026-11-23 | Phase 3 authorization (ECHO) | Local starter catalogue completed for all five supported content types: curated games (`cg-*`, ~35 titles) and books (`cb-*`, ~35 works) collections added with the same editorial rules (original bilingual descriptions, verified factual fields only, no ratings/popularity/playtimes/sales, no artwork, stable namespaced ids); `echo-demo` registry entry now serves game + book; DemoProvider capabilities expanded; Discover starter shelves and search per-type fill extended to games and books. |
 | 2026-11-23 | Phase 5 authorization (ECHO) | Federated search engine added (category routing, parallel providers, per-provider timeouts, cancellation, Retry-After cooldowns, progressive snapshots, evidence-based dedup). Providers verified and added: Trakt (API Use Policy — approved; server proxy), IGDB (Twitch DSA — restricted; server proxy), MADB (official SPARQL — restricted; browser-direct), Inventaire (books only — restricted; browser-direct), BnF (Licence ouverte — approved; browser-direct). GCD evaluated and blocked (no CORS, Cloudflare, anonymous tier testing-only). Comic Vine / Google Books / VNDB rejected on terms; Bangumi / MangaUpdates / MangaBaka / Metron not integrated (unverified permissions). No catalog database introduced; external results remain transient. |
+| 2026-11-30 | Documentation cleanup (Controlled Implementation 01; date corrected from a mis-stamped 2026-12-01 — the verification was performed on 2026-11-30 UTC) | RAWG terms re-verified against the live official page (rawg.io/apidocs): attribution + active-backlink requirement, the free-plan 20,000 requests/month limit, and the wording discrepancy between the plan display ("Non-commercial projects only") and the Terms of Service text (free commercial use under 100,000 MAU / 500,000 page views) recorded in the RAWG notes and the registry table; registry status NOT widened to unrestricted commercial permission — ECHO uses RAWG non-commercially. Stale `src/lib/echo/...` paths corrected to `lib/echo/...`; stale "built-in key" comment removed from `lib/echo/providers/types.ts`; Cloudflare deployment documentation rewritten with the runtime-secret vs build-variable split (see docs/runbooks/CLOUDFLARE_STAGING_RUNBOOK.md). IGDB added to the game artwork resolver chain (IGDB → RAWG fallback) behind both gates. |
+
+| 2026-11-30 | External catalogue expansion (this delivery) | Full provider-matrix review against CURRENT official terms (all research-verified, key claims re-verified live): **TMDB integrated** (API Terms of Use ¶3 attribution — logo + exact disclaimer implemented EN+AR in About/Credits; ≤6-month cache rule with ≤60-min transient caches; image base from live /configuration; AI/ML prohibition noted and honoured; server proxy with TMDB_READ_ACCESS_TOKEN). **MangaDex integrated** (AUP verified: credited, ad-free, ≤5 rps, honest UA; metadata + covers only, proxy allowlist of /manga endpoints, covers loaded no-referrer; earlier rejection reversed with evidence). **Google Books re-admitted** (the 30-day-refresh clause no longer exists in the current terms; branding obligations implemented: separate order-preserving shelf, adjacent attribution, per-result links, no imagery outside the shelf, removal path documented). **Europeana integrated** (CC0 record metadata, reusability=open filter, per-item rights + dataProvider credit, browser-direct with public-by-design key). **TheTVDB re-evaluated → still disabled** (free tier exists; blocked on owner signup + the all-caps ToS clause granting NO image rights + no published rate limits). **Kitsu re-evaluated → stays hard-disabled** (ToS §1.3 bars displaying Kitsu Content on any other site; API terms unpublished "available upon request"). **Comic Vine re-evaluated → stays disabled** ("competing product" clause genuinely ambiguous for a personal-library tracker; needs written clarification from Fandom). **Openverse evaluated → not enabled** (keyword image search cannot reliably match a specific work; guessed artwork violates the never-guess contract). **LoC evaluated → deferred** (edge-403 blocked live verification here + published 10 req/min total budget incompatible with federated fan-out). Federated search: TMDB/MangaDex/GBooks/Europeana routed (GBooks as a separate order-preserving section per branding rules); new dedupe namespaces (tmdb namespaced by type, mangadex, gbooks, europeana); IGDB pacing replaced with a concurrency-safe serialized scheduler; IGDB OAuth errors classified by HTTP status; health endpoint reports credentials/buildFlag/registryEnabled separately + optional ?verify=1 upstream probes; Discover pools added (TMDB trending + genre discover, IGDB top-rated/popular/upcoming) — no endpoint invented for providers without native pools (Google Books/Europeana/LoC contribute none); About & Credits area added (EN+AR) with the TMDB logo + required disclaimer, RAWG active backlink, ShareAlike notices and per-provider terms links. |

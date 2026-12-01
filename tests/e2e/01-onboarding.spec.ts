@@ -80,7 +80,7 @@ test("the /status page renders deployment health from /api/health", async ({ pag
   await page.goto("/status");
   await expect(page.getByRole("heading", { name: "ECHO status" })).toBeVisible();
   // the health payload rendered: version line + the provider gate section
-  await expect(page.getByText("version 1.3.0")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("version 1.3.1")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText("Catalogue providers (license gate)")).toBeVisible();
   // a registry provider row is visible with its gate state
   await expect(page.getByText("AniList", { exact: true })).toBeVisible();
