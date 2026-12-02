@@ -119,13 +119,21 @@ export function MapScreen() {
     [libraryItems, edges],
   );
 
-  // deterministic recompute on data change; incremental via existing positions
+  // deterministic recompute on data change; incremental via existing positions.
+  // Phase 1 fix (spec §2.2 Gap E): the fingerprint must cover every input
+  // that shapes the STRUCTURE — edges (genres/tags/userTags/metadata) and
+  // clusters — not just node ids + ratings. Stale coordinates after a
+  // userTag or metadata refresh are a regression this closes.
   const dataKey = React.useMemo(
     () =>
       canonicalKey(libraryItems.map((m) => m.localId)) +
       "#" +
-      canonicalKey(entries.map((e) => `${e.mediaLocalId}:${e.rating ?? "-"}:${e.isFavourite ? 1 : 0}`)),
-    [libraryItems, entries],
+      canonicalKey(entries.map((e) => `${e.mediaLocalId}:${e.rating ?? "-"}:${e.isFavourite ? 1 : 0}`)) +
+      "#e" +
+      canonicalKey(edges.map((e) => `${e.a}>${e.b}:${e.score.toFixed(3)}`)) +
+      "#c" +
+      canonicalKey(clusters.map((c) => `${c.id}:${[...c.members].sort().join(",")}`)),
+    [libraryItems, entries, edges, clusters],
   );
 
   const positions = React.useMemo(() => {
@@ -136,6 +144,7 @@ export function MapScreen() {
       existing,
       radiusOf: (item) => mapNodeRadius(item, entryByLocalId.get(item.localId)),
     });
+    // dataKey is the structural fingerprint of every layout input above
   }, [dataKey, layoutVersion]);
 
   // persist layout (debounced)

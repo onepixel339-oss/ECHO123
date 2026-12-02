@@ -12,6 +12,7 @@ import {
   Compass,
   Dna,
   Loader2,
+  Orbit,
   RefreshCw,
   RotateCcw,
   Scale,
@@ -26,9 +27,12 @@ import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/echo/i18n";
 import { useEchoStore, useActiveLibrary } from "@/lib/echo/store";
 import { buildTasteProfile, tasteInsights, mostInfluentialTitles } from "@/lib/echo/engine/taste";
-import type { TasteFeatureStat, TasteProfile } from "@/lib/echo/types";
+import { tasteEvolution } from "@/lib/echo/engine/tasteEvolution";
+import type { TasteFeatureStat, TasteProfile, MediaItem, UserMediaEntry, TasteFeedback } from "@/lib/echo/types";
+import { PREFERENCE_KINDS, type FeatureKind } from "@/lib/echo/data/featureRegistry";
 import { EmptyState, PosterTile, RatingStars } from "../bits";
 import { TasteCardDialog } from "../TasteCardDialog";
+import { TasteUniverseView } from "../TasteUniverseView";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 
@@ -42,6 +46,7 @@ export function TasteScreen() {
   const undoDismissInsight = useEchoStore((s) => s.undoDismissInsight);
   const setView = useEchoStore((s) => s.setView);
   const [cardOpen, setCardOpen] = React.useState(false);
+  const [universe, setUniverse] = React.useState(false);
   const canShareCard = entries.length > 0;
 
   const profile = React.useMemo(
@@ -73,6 +78,11 @@ export function TasteScreen() {
       .sort((a, b) => (positive ? b.score - a.score : a.score - b.score))
       .slice(0, 6);
 
+  /** Rich registry kinds that get their own positive block (Phase 2). */
+  const RICH_KINDS = PREFERENCE_KINDS.filter(
+    (k) => k !== "genre" && k !== "creator" && k !== "studio" && k !== "type",
+  ) as FeatureKind[];
+
   if (profile.ratedCount === 0 && entries.length === 0) {
     return (
       <div className="px-4 pt-6 md:px-8">
@@ -93,6 +103,36 @@ export function TasteScreen() {
 
   return (
     <div className="flex flex-col gap-5 px-4 pt-4 pb-6 md:px-8">
+      {/* view switcher — DNA / Universe (Taste Universe Phase 5, spec §9.1) */}
+      <div className="flex items-center gap-1.5" role="tablist" aria-label={t("taste.views.aria")}>
+        <button
+          role="tab"
+          aria-selected={!universe}
+          onClick={() => setUniverse(false)}
+          className={cn(
+            "rounded-full px-3.5 py-1.5 text-xs font-medium transition",
+            !universe ? "bg-echo-teal/15 text-echo-teal" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {t("taste.views.dna")}
+        </button>
+        <button
+          role="tab"
+          aria-selected={universe}
+          onClick={() => setUniverse(true)}
+          className={cn(
+            "flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition",
+            universe ? "bg-echo-teal/15 text-echo-teal" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <Orbit className="h-3.5 w-3.5" aria-hidden />
+          {t("taste.views.universe")}
+        </button>
+      </div>
+
+      {universe && <TasteUniverseView />}
+      {!universe && <>
+      {/* ---------- DNA view (existing, evolved) ---------- */}
       {/* header card — on phones the confidence badge and the share action
           wrap onto their own row: a single unwrapped group measured wider
           than 320px and clipped the share button off-screen */}
@@ -189,12 +229,28 @@ export function TasteScreen() {
         </section>
       )}
 
-      {/* positive features */}
+      {/* positive features — Phase 2: grouped by registry kind. Genres keep
+          their own block; every richer kind (theme, mood, pacing, …) gets a
+          block titled by its kind label; creators/studios stay raw. */}
       <FeatureBlock title={t("taste.topGenres")} features={byKind("genre", true)} tv={tv} t={t} />
-      <FeatureBlock title={t("taste.topTags")} features={byKind("tag", true)} tv={tv} t={t} />
+      {RICH_KINDS.map((kind) => (
+        <FeatureBlock
+          key={kind}
+          title={`${t(`taste.kind.${kind}`)} — ${t("taste.qualities")}`}
+          features={byKind(kind, true)}
+          tv={tv}
+          t={t}
+        />
+      ))}
       <FeatureBlock title={t("taste.creators")} features={[...byKind("creator", true), ...byKind("studio", true)].slice(0, 6)} tv={tv} t={t} raw />
       {(profile.features.some((f) => f.score < -0.8) || profile.negativeCount > 0) && (
-        <FeatureBlock title={t("taste.negative")} features={[...byKind("genre", false), ...byKind("tag", false)].slice(0, 5)} tv={tv} t={t} negative />
+        <FeatureBlock
+          title={t("taste.negative")}
+          features={[...byKind("genre", false), ...RICH_KINDS.flatMap((k) => byKind(k, false))].slice(0, 5)}
+          tv={tv}
+          t={t}
+          negative
+        />
       )}
 
       {/* rating distribution */}
@@ -260,7 +316,112 @@ export function TasteScreen() {
           ))}
         </section>
       )}
+
+      {/* clear door into the universe (spec §9.2) */}
+      <Button
+        onClick={() => setUniverse(true)}
+        className="gap-1.5 bg-echo-teal text-primary-foreground hover:bg-echo-teal/90"
+      >
+        <Orbit className="h-4 w-4" aria-hidden />
+        {t("taste.goUniverse")}
+      </Button>
+
+      {/* Taste evolution (Phase 7, spec §9.1): honest — the section only
+          appears when ≥2 months of comparable history exist */}
+      <EvolutionSection mediaById={mediaById} entries={entries} feedback={feedback} />
+      </>}
     </div>
+  );
+}
+
+function EvolutionSection({
+  mediaById,
+  entries,
+  feedback,
+}: {
+  mediaById: Map<string, MediaItem>;
+  entries: UserMediaEntry[];
+  feedback: TasteFeedback[];
+}) {
+  const { t, tv, lang } = useI18n();
+  const evo = React.useMemo(
+    () => tasteEvolution(mediaById, entries, feedback),
+    [mediaById, entries, feedback],
+  );
+  if (!evo.enoughHistory || evo.shifts.length === 0) {
+    // honest silence: not enough history yet — no decorative timeline
+    if (evo.monthsWithSignals >= 1 && evo.snapshots.length >= 1) {
+      return (
+        <p className="rounded-xl bg-secondary/50 p-3 text-xs leading-relaxed text-muted-foreground">
+          {t("taste.evolution.gathering", { months: evo.monthsWithSignals })}
+        </p>
+      );
+    }
+    return null;
+  }
+  return (
+    <section aria-label={t("taste.evolution.title")}>
+      <h3 className="echo-overline mb-1.5">{t("taste.evolution.title")}</h3>
+      <p className="mb-2 text-xs text-muted-foreground">
+        {t("taste.evolution.sub", {
+          months: evo.monthsWithSignals,
+          from: evo.snapshots[0].at.slice(0, 7),
+          to: evo.snapshots[evo.snapshots.length - 1].at.slice(0, 7),
+        })}
+      </p>
+      <ul className="flex flex-col gap-2">
+        {evo.shifts.slice(0, 5).map((s) => {
+          const slug = s.featureKey.split(":").slice(1).join(":");
+          const kindKey =
+            s.kind === "rose" ? "rose" : s.kind === "fell" ? "fell" : s.kind === "appeared" ? "appeared" : s.kind === "disappeared" ? "disappeared" : "flipped";
+          const involvedTitles = s.worksInvolved
+            .slice(0, 3)
+            .map((id) => mediaById.get(id)?.title ?? id)
+            .join(lang === "ar" ? "، " : ", ");
+          return (
+            <li
+              key={s.featureKey}
+              className={cn(
+                "flex items-center gap-3 rounded-xl border p-3",
+                s.kind === "rose" || s.kind === "appeared"
+                  ? "border-echo-pine/25 bg-echo-pine/8"
+                  : "border-destructive/25 bg-destructive/8",
+              )}
+            >
+              {s.kind === "rose" || s.kind === "appeared" ? (
+                <TrendingUp className="h-4 w-4 shrink-0 text-echo-pine" aria-hidden />
+              ) : (
+                <TrendingDown className="h-4 w-4 shrink-0 text-destructive" aria-hidden />
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="text-sm text-foreground">
+                  {tv(slug)}{" "}
+                  <span className="text-xs text-muted-foreground">
+                    {t(`taste.evolution.${kindKey}`)}
+                  </span>
+                </p>
+                {s.worksInvolved.length > 0 && involvedTitles && (
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {t("taste.evolution.involved", { titles: involvedTitles })}
+                  </p>
+                )}
+                {s.declarationsInvolved.length > 0 && (
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {t("taste.evolution.declCaused")}
+                  </p>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="mt-2 text-[11px] text-muted-foreground">
+        {t("taste.evolution.note")}
+      </p>
+      <p className="mt-1 text-[11px] text-muted-foreground">
+        {t("taste.evolution.limits")}
+      </p>
+    </section>
   );
 }
 

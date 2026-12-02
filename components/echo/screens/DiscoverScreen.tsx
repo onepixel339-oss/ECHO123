@@ -19,10 +19,14 @@ import {
   recommendBecause,
   recommendExplore,
   recommendIsland,
+  recommendCrossMedia,
+  recommendExploreFeature,
   pickAnchorEntry,
 } from "@/lib/echo/engine/recommend";
 import { computeClusters } from "@/lib/echo/engine/cluster";
 import { buildSimilarityGraph } from "@/lib/echo/engine/similarity";
+import { buildTasteProfileV2 } from "@/lib/echo/engine/tasteProfileV2";
+import { buildTasteGraph, discoveryBridges } from "@/lib/echo/engine/tasteGraph";
 import { fetchCandidatePool, fetchComingSoon, demoProvider, type ComingSoonShelf } from "@/lib/echo/providers";
 import { ALL_MEDIA_TYPES } from "@/lib/echo/providers";
 import { DEMO_CATALOGUE, demoToMediaItem } from "@/lib/echo/data/demoCatalogue";
@@ -36,6 +40,12 @@ import { EmptyState, MediaTypeIcon, PosterTile } from "../bits";
 import { useToast } from "@/hooks/use-toast";
 
 const DEMO_ITEMS: MediaItem[] = DEMO_CATALOGUE.map(demoToMediaItem);
+
+/** Slug part of a canonical feature key (`pacing:slow-burn` → `slow-burn`). */
+function extractSlug(featureKey: string): string {
+  const i = featureKey.indexOf(":");
+  return i >= 0 ? featureKey.slice(i + 1) : featureKey;
+}
 
 export function DiscoverScreen() {
   const { t, tv, lang } = useI18n();
@@ -190,6 +200,19 @@ export function DiscoverScreen() {
     [profile, candidates, entries, mediaById, idf, settings.excludedGenres, settings.contentVisibility, rejectedLocalIds],
   );
 
+  // Taste Universe Phase 6 (spec §11): V2 profile + graph bridges drive the
+  // cross-media shelf; hidden when the evidence does not support it.
+  const profileV2 = React.useMemo(
+    () => buildTasteProfileV2(mediaById, entries, feedback, { recencyWeight: settings.recencyWeight }),
+    [mediaById, entries, feedback, settings.recencyWeight],
+  );
+  const universeBridges = React.useMemo(() => {
+    const graph = buildTasteGraph(mediaById, entries, feedback, profileV2);
+    return discoveryBridges(graph);
+  }, [mediaById, entries, feedback, profileV2]);
+  const exploreFeatureKey = useEchoStore((s) => s.exploreFeatureKey);
+  const setExploreFeature = useEchoStore((s) => s.setExploreFeature);
+
   const anchorEntry = React.useMemo(() => pickAnchorEntry(entries, mediaById), [entries, mediaById]);
 
   // clusters for the "explore this island" shelf
@@ -284,10 +307,57 @@ export function DiscoverScreen() {
         recs: explore,
       });
     }
+    // ---- Taste Universe shelves (Phase 6, spec §11.2) ----
+    // Cross-media bridge shelf: shown ONLY when the profile actually
+    // supports a cross-media feature (2+ media types of evidence).
+    if (universeBridges.length) {
+      const universeOpts = { ...baseOpts, profileV2, bridges: universeBridges };
+      const crossMedia = fresh(recommendCrossMedia(universeOpts, 16), 8);
+      if (crossMedia.length) {
+        markShown(crossMedia);
+        list.push({
+          id: "crossmedia",
+          title: t("discover.crossMedia"),
+          sub: t("discover.crossMedia.sub"),
+          recs: crossMedia,
+        });
+      }
+    }
+    // Explore-this-feature shelf: opened from the Taste Universe drawer
+    // (or any feature chip). Hidden without a selection or results.
+    if (exploreFeatureKey) {
+      const universeOpts = { ...baseOpts, profileV2, bridges: universeBridges };
+      const featureRecs = fresh(recommendExploreFeature(universeOpts, exploreFeatureKey, 16), 8);
+      if (featureRecs.length) {
+        markShown(featureRecs);
+        list.push({
+          id: "feature",
+          title: t("discover.exploreFeature", { feature: tv(extractSlug(exploreFeatureKey)) }),
+          sub: t("discover.exploreFeature.sub"),
+          recs: featureRecs,
+        });
+      } else {
+        list.push({
+          id: "feature",
+          title: t("discover.exploreFeature", { feature: tv(extractSlug(exploreFeatureKey)) }),
+          sub: t("discover.exploreFeature.none"),
+          recs: [],
+        });
+      }
+    }
     return list.filter((s) => s.recs.length > 0);
-  }, [baseOpts, dial, anchorEntry, biggestCluster, profile.ratedCount, candidates.length, t, tv, mediaById]);
+  }, [baseOpts, dial, anchorEntry, biggestCluster, profile.ratedCount, candidates.length, t, tv, mediaById, universeBridges, profileV2, exploreFeatureKey]);
 
   const libraryIds = React.useMemo(() => new Set(entries.map((e) => e.mediaLocalId)), [entries]);
+
+  // consume the explore-feature request once its shelf has been rendered
+  // (spec §9.3 item 9 → §11.2): the flag stays until the shelf exists so a
+  // not-yet-loaded candidate pool can still fulfil it.
+  React.useEffect(() => {
+    if (exploreFeatureKey && shelves?.some((s) => s.id === "feature")) {
+      setExploreFeature(null);
+    }
+  }, [exploreFeatureKey, shelves, setExploreFeature]);
 
   // ---- fresh-library starter shelves (Phase 2): approved local content so
   // Discover is useful before the user has rated 3 titles. Clearly labelled
@@ -489,11 +559,11 @@ export function DiscoverScreen() {
                 tv={tv}
                 t={t}
                 onInterested={() => {
-                  void recordFeedback(rec.item.localId, "interested", "recommendation");
+                  void recordFeedback(rec.item.localId, "interested", "recommendation", rec.item);
                   toast({ description: t("discover.feedbackNote") });
                 }}
                 onNotForMe={() => {
-                  void recordFeedback(rec.item.localId, "not_for_me", "recommendation");
+                  void recordFeedback(rec.item.localId, "not_for_me", "recommendation", rec.item);
                   toast({ description: t("discover.feedbackNote") });
                 }}
                 onWatched={() => {
@@ -525,6 +595,9 @@ function reasonRank(key: string): number {
     case "shared_tag":
       return 4;
     case "adjacentNew":
+      return 3;
+    case "crossMedia":
+    case "exploreFeature":
       return 3;
     case "sharedAnchor":
       return 2;

@@ -28,6 +28,8 @@ import { MEDIA_TYPES } from "@/lib/echo/types";
 
 type Step = "welcome" | "interests" | "seed" | "reveal";
 
+import { classifyTag } from "@/lib/echo/data/featureRegistry";
+
 const GENRE_CARDS = [
   "sci-fi",
   "drama",
@@ -100,11 +102,13 @@ export function OnboardingFlow() {
       selGenres.forEach((g) => prefs.push({ featureKey: `genre:${g}`, value: "liked" }));
       selTone.forEach((toneId) => {
         const tone = TONE_CARDS.find((x) => x.id === toneId);
-        tone?.tags.forEach((tag) => prefs.push({ featureKey: `tag:${tag}`, value: "liked" }));
+        // Phase 2: canonical registry keys (`pacing:slow-burn`, not
+        // `tag:slow-burn`) — legacy stored keys still resolve via alias
+        tone?.tags.forEach((tag) => prefs.push({ featureKey: classifyTag(tag).key, value: "liked" }));
       });
       if (selPacing) {
         const pacing = PACING_CARDS.find((x) => x.id === selPacing);
-        pacing?.tags.forEach((tag) => prefs.push({ featureKey: `tag:${tag}`, value: "liked" }));
+        pacing?.tags.forEach((tag) => prefs.push({ featureKey: classifyTag(tag).key, value: "liked" }));
       }
       if (prefs.length) void seedFromOnboarding([], prefs);
     }
