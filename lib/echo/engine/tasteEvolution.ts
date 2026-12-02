@@ -49,10 +49,10 @@ export interface TasteSnapshot {
 }
 
 /** A real, explainable change between two snapshots. A shift is only
- * reported when something actually explains it: the works whose
- * contribution to THIS feature changed between the two points in time
- * (and/or an explicit declaration for it landed in the window). A change
- * nothing explains is dropped, never attributed to unrelated works. */
+ *  reported when something actually explains it: the works whose
+ *  contribution to THIS feature changed between the two points in time
+ *  (and/or an explicit declaration for it landed in the window). A change
+ *  nothing explains is dropped, never attributed to unrelated works. */
 export interface TasteShift {
   featureKey: string;
   /** grew stronger / weaker / appeared / disappeared / flipped direction */
