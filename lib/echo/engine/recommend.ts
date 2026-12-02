@@ -30,9 +30,11 @@ import type {
   TasteProfile,
   UserMediaEntry,
 } from "../types";
-import { featureKey } from "./features";
+import { itemFeatureEntries } from "./features";
 import { similarity, type SimilarityOptions } from "./similarity";
 import { entryEvidence } from "./taste";
+import type { TasteProfileV2 } from "./tasteProfileV2";
+import type { CrossMediaBridge } from "./tasteGraph";
 
 /** Maturity ceiling (spec 13). Unknown ratings are shown as unknown,
  *  never assumed suitable — but they are not blocked unless "safe". */
@@ -139,29 +141,22 @@ function closestMatchScore(
   let total = 0;
   let contentAffinity = 0;
 
-  const consider = (
-    kind: "genre" | "tag" | "creator" | "studio" | "type",
-    values: string[],
-    posWeight = 1,
-    negWeight = NEG_DAMPING,
-  ) => {
-    for (const v of values) {
-      const key = featureKey(kind, v);
-      const ps = profileScoreOf(profile, key);
-      if (Math.abs(ps) <= 0.05) continue; // dead zone (symmetric)
-      const idf = simOpts.idf.get(key) ?? 0.35;
-      const contribution = ps * (0.5 + 0.5 * idf) * (ps > 0 ? posWeight : negWeight);
-      total += contribution;
-      // positive content evidence (not type) is what qualifies for closest
-      if (kind !== "type" && contribution > 0) contentAffinity += contribution;
-      contributions.push({ key, kind, value: v, contribution });
-    }
-  };
-  consider("genre", item.genres);
-  consider("tag", item.tags);
-  consider("creator", item.creators ?? []);
-  consider("studio", item.studios ?? []);
-  consider("type", [item.mediaType], TYPE_POS_WEIGHT, TYPE_NEG_WEIGHT);
+  // Phase 2: candidates are scored on CANONICAL registry features (a
+  // `pacing:slow-burn` profile stat must match the candidate's classified
+  // feature, not a raw `tag:slow-burn` that no longer exists in the
+  // profile). Media-type evidence keeps its gentle, gated weights.
+  for (const e of itemFeatureEntries(item)) {
+    const ps = profileScoreOf(profile, e.key);
+    if (Math.abs(ps) <= 0.05) continue; // dead zone (symmetric)
+    const idf = simOpts.idf.get(e.key) ?? simOpts.idf.get(`tag:${e.slug}`) ?? 0.35;
+    const posWeight = e.kind === "type" ? TYPE_POS_WEIGHT : 1;
+    const negWeight = e.kind === "type" ? TYPE_NEG_WEIGHT : NEG_DAMPING;
+    const contribution = ps * (0.5 + 0.5 * idf) * (ps > 0 ? posWeight : negWeight);
+    total += contribution;
+    // positive content evidence (not type) is what qualifies for closest
+    if (e.kind !== "type" && contribution > 0) contentAffinity += contribution;
+    contributions.push({ key: e.key, kind: e.kind, value: e.slug, contribution });
+  }
 
   contributions.sort((a, b) => b.contribution - a.contribution);
   const reasonData: RecReasonData[] = [];
@@ -305,10 +300,9 @@ export function recommendAdjacent(
   );
   const scored: (ScoredItem & { novelCount: number })[] = pool.map((item) => {
     const base = closestMatchScore(item, opts.profile, opts.simOptions);
-    const features = [
-      ...item.genres.map((g) => featureKey("genre", g)),
-      ...item.tags.map((t) => featureKey("tag", t)),
-    ];
+    const features = itemFeatureEntries(item)
+      .filter((e) => e.kind !== "creator" && e.kind !== "studio" && e.kind !== "type")
+      .map((e) => e.key);
     const novel = features.filter((f) => !known.has(f)).length;
     return { ...base, score: base.score * 0.6 + novel * 0.25, novelCount: novel };
   });
@@ -326,8 +320,10 @@ export function recommendAdjacent(
 
 function novelSlugs(item: MediaItem, known: Set<string>): string[] {
   const out: string[] = [];
-  for (const g of item.genres) if (!known.has(featureKey("genre", g))) out.push(g);
-  for (const t of item.tags) if (!known.has(featureKey("tag", t))) out.push(t);
+  for (const e of itemFeatureEntries(item)) {
+    if (e.kind === "creator" || e.kind === "studio" || e.kind === "type") continue;
+    if (!known.has(e.key)) out.push(e.slug);
+  }
   return out;
 }
 
@@ -418,4 +414,140 @@ export function pickAnchorEntry(
   });
   scored.sort((a, b) => b.s - a.s || (a.e.id < b.e.id ? -1 : 1));
   return scored[0].e;
+}
+
+/* ================================================================== */
+/* Taste Universe integration (Phase 6, spec §11.2): feature-based     */
+/* recommendations + cross-media bridge shelf. Both reuse the same      */
+/* eligibility gates as every other shelf and carry reasons built only  */
+/* from features the candidate actually has.                           */
+/* ================================================================== */
+
+/** Options for the Taste Universe recommenders: the legacy options plus
+ *  the V2 profile whose bridges/evidence drive the new shelves. */
+export interface UniverseRecommendOptions extends RecommendOptions {
+  profileV2: TasteProfileV2;
+  bridges: CrossMediaBridge[];
+}
+
+/** Explore this feature (spec §11.2 pattern 5): candidates that carry the
+ *  feature, ranked by how much other positive evidence they share. The
+ *  reason names the feature and the supporting works — never a feature
+ *  the candidate does not have. */
+export function recommendExploreFeature(
+  opts: UniverseRecommendOptions,
+  featureKey: string,
+  limit?: number,
+): Recommendation[] {
+  const max = limit ?? opts.maxShelf ?? 12;
+  const libraryLocalIds = new Set(opts.entries.map((e) => e.mediaLocalId));
+  const pool = baseEligible(opts, libraryLocalIds);
+  const pref = opts.profileV2.global.find((p) => p.featureKey === featureKey);
+  const featureLabel = featureKey.split(":").slice(1).join(":");
+
+  const scored: ScoredItem[] = pool
+    .map((item) => {
+      const keys = new Set(itemFeatureEntries(item).map((e) => e.key));
+      if (!keys.has(featureKey)) return null; // only candidates carrying it
+      // rank by the candidate's other positive overlaps (context quality)
+      let shared = 0;
+      const sharedValues: string[] = [];
+      for (const p of opts.profileV2.global) {
+        if (p.netScore <= 0.3 || p.featureKey === featureKey) continue;
+        if (keys.has(p.featureKey)) {
+          shared += 1;
+          if (sharedValues.length < 3) sharedValues.push(p.slug);
+        }
+      }
+      const support = pref ? Math.min(1, pref.uniqueWorkCount / 4) : 0.2;
+      return {
+        item,
+        score: 1 + shared * 0.25 + support * 0.5,
+        reasonData: [
+          {
+            key: "exploreFeature",
+            values: [featureLabel, ...sharedValues.slice(0, 2)],
+          },
+        ],
+      } satisfies ScoredItem;
+    })
+    .filter((s): s is ScoredItem => s !== null)
+    .sort((a, b) => b.score - a.score || (a.item.localId < b.item.localId ? -1 : 1));
+  return dedupeAndCap(scored, "explore", max);
+}
+
+/** Cross-media bridge shelf (spec §11.2 pattern 3): candidates from a
+ *  DIFFERENT medium than the supporting works, connected through a
+ *  feature the user leans toward across 2+ media types. The reason says
+ *  which feature connects the media — and never claims adaptation. */
+export function recommendCrossMedia(
+  opts: UniverseRecommendOptions,
+  limit?: number,
+): Recommendation[] {
+  const max = limit ?? opts.maxShelf ?? 12;
+  const libraryLocalIds = new Set(opts.entries.map((e) => e.mediaLocalId));
+  const pool = baseEligible(opts, libraryLocalIds);
+
+  // usable bridges: 2+ media types of supporting evidence, positive lean
+  const usable = opts.bridges.filter(
+    (b) =>
+      b.totalWorks >= 2 &&
+      b.mediaTypes.length >= 2 &&
+      (b.direction === "leans-toward" || b.direction === "mixed"),
+  );
+  if (!usable.length) return [];
+
+  const scored: ScoredItem[] = pool
+    .map((item) => {
+      const keys = new Set(itemFeatureEntries(item).map((e) => e.key));
+      for (const b of usable) {
+        // A candidate enters the shelf only through a feature it ACTUALLY
+        // carries (a provable reason from its metadata, spec §11.3):
+        //  - single-key bridges: the bridge's own canonical featureKey — a
+        //    same-slug Genre/Theme/Pacing/… must NEVER degrade into a
+        //    generic `tag:<slug>` match just because the slug coincides;
+        //  - same-descriptor bridges — the ONLY intentional cross-kind
+        //    link (spec §8.6-b): gameplay:<slug> ↔ tag:<slug> under that
+        //    one descriptor.
+        const siblingKeys =
+          b.link === "same-descriptor"
+            ? [b.featureKey, `tag:${b.featureKey.split(":").slice(1).join(":")}`]
+            : [b.featureKey];
+        if (!siblingKeys.some((k) => keys.has(k))) continue;
+        // the bridge must genuinely cross media: the candidate's medium is
+        // one of the bridge media AND the user has support in the others
+        if (!b.mediaTypes.includes(item.mediaType)) continue;
+        const otherMedia = b.mediaTypes.filter((t) => t !== item.mediaType);
+        if (!otherMedia.length) continue;
+        // rank by bridge strength (works behind it) + other shared positives
+        let shared = 0;
+        const sharedValues: string[] = [];
+        for (const p of opts.profileV2.global) {
+          if (p.netScore <= 0.3) continue;
+          if (p.featureKey !== b.featureKey && keys.has(p.featureKey)) {
+            shared += 1;
+            if (sharedValues.length < 2) sharedValues.push(p.slug);
+          }
+        }
+        return {
+          item,
+          score: Math.min(1, b.totalWorks / 5) + shared * 0.15,
+          reasonData: [
+            {
+              key: "crossMedia",
+              // slug (tv()-translatable) + the other media — never the
+              // candidate's own media, never an adaptation claim
+              values: [b.featureKey.split(":").slice(1).join(":"), ...otherMedia.slice(0, 2)],
+            },
+          ],
+        } satisfies ScoredItem;
+      }
+      return null;
+    })
+    .filter((s): s is ScoredItem => s !== null)
+    .sort((a, b) => b.score - a.score || (a.item.localId < b.item.localId ? -1 : 1));
+
+  // cross-media is exploratory — keep type diversity via round-robin over
+  // the candidate media types (deterministic: type order follows MEDIA_TYPES)
+  return dedupeAndCap(scored, "explore", max);
 }

@@ -1,10 +1,16 @@
 /**
- * ECHO — Taste profile engine.
+ * ECHO — Taste profile engine (Phase 1 signal-correctness pass).
  *
- * Signal priority (spec 7.1): explicit rating > favourite/dislike feedback >
- * onboarding choices > weak completed signal > interested/not-for-me >
- * planned (no positive signal). Unrated titles never produce positive
- * evidence. Every stat carries its sample size (spec 6.5).
+ * Signal priority (spec §7.1 / §6.2–§6.5, owner decisions 2026-12-02):
+ * explicit entry rating (3★ = neutral 0.00) > favourite (weak positive
+ * only) > completed-unrated (very weak) > onboarding feature picks >
+ * work-linked Discover feedback (interested +0.15 / not_for_me weak
+ * negative, damped, deduplicated per work) > planned (no signal).
+ * Unrated titles never produce positive evidence. Derived legacy feedback
+ * (source "rating"/"favourite") is ignored — UserMediaEntry is the single
+ * source of truth for those signals (no double counting, spec §6.3).
+ * Every stat carries its sample size, and samples are unique works,
+ * not repeated events (spec §6.5).
  */
 
 import type {
@@ -14,15 +20,15 @@ import type {
   TasteProfile,
   UserMediaEntry,
 } from "../types";
-import { featureKey, type FeatureKind } from "./features";
-
-const KIND_DIVISORS: Record<FeatureKind, number> = {
-  genre: 0.45,
-  tag: 0.35,
-  creator: 0.12,
-  studio: 0.12,
-  type: 0.08,
-};
+import {
+  collectFeatureDeclarations,
+  collectWorkSignals,
+  DECLARATION_MAGNITUDES,
+  spreadWorkSignal,
+  suppressedFeatureKeys,
+} from "./evidence";
+import { itemFeatureEntries, type FeatureKind } from "./features";
+import { PREFERENCE_KINDS, resolveFeatureKey } from "../data/featureRegistry";
 
 /** Signed evidence contributed by a single library entry. */
 export function entryEvidence(
@@ -31,8 +37,9 @@ export function entryEvidence(
   let value = 0;
   let counted = false;
   if (entry.rating !== undefined) {
-    // 1–5 scale: 5 strong positive … 1 strong negative
-    value += ({ 1: -1.5, 2: -1.0, 3: 0.15, 4: 1.0, 5: 1.5 })[entry.rating];
+    // 1–5 scale: 5 strong positive … 1 strong negative. Owner decision
+    // 2026-12-02: 3★ is strictly neutral (0.00) — it builds no preference.
+    value += ({ 1: -1.5, 2: -1.0, 3: 0, 4: 1.0, 5: 1.5 })[entry.rating];
     counted = true;
   }
   if (entry.isFavourite) {
@@ -47,6 +54,14 @@ export function entryEvidence(
   return { value, counted };
 }
 
+/**
+ * Phase 1 (spec §6.4, owner decision): work-linked Discover feedback
+ * contribution. Deliberately weak — a single "not for me" must never look
+ * like established dislike of every feature the work carries, and repeated
+ * events on the same work are one sample, not many.
+ */
+export const WORK_FEEDBACK_CONTRIBUTION = 0.15;
+
 export interface TasteOptions {
   recencyWeight: boolean;
 }
@@ -59,18 +74,29 @@ export function buildTasteProfile(
 ): TasteProfile {
   const stats = new Map<string, TasteFeatureStat>();
 
-  const bump = (kind: FeatureKind, value: string, evidence: number) => {
-    if (Math.abs(evidence) < 0.03) return;
-    const key = featureKey(kind, value);
+  const bump = (key: string, kind: FeatureKind, slug: string, evidence: number) => {
+    if (Math.abs(evidence) < 5e-4) return; // float-noise guard only — real
+    // signals, however small, must accumulate across independent works
+    // (spec §6.4/§6.5); a fixed 0.03 floor silently swallowed the damped
+    // work-feedback contributions and prevented repetition from ever
+    // strengthening a feature.
     const s =
       stats.get(key) ??
-      ({ key, kind, slug: value, score: 0, sampleCount: 0 } as TasteFeatureStat);
+      ({ key, kind, slug, score: 0, sampleCount: 0 } as TasteFeatureStat);
     s.score += evidence;
     s.sampleCount += 1;
     stats.set(key, s);
   };
 
-  // recent entries get a modest boost (user can disable)
+  // Phase 3: signal semantics live in the shared evidence layer — this
+  // builder only decides aggregation policy (single score, one confidence).
+  // Numbers are identical to the previous inline implementation.
+  const signals = collectWorkSignals(mediaById, entries, feedback);
+  const declarations = collectFeatureDeclarations(feedback);
+  const suppressed = suppressedFeatureKeys(declarations);
+
+  // recency: the 8 most recently updated entries get a modest boost
+  // (user-toggleable, documented — spec §7.5)
   const recentIds = new Set<string>();
   if (opts.recencyWeight) {
     [...entries]
@@ -78,49 +104,59 @@ export function buildTasteProfile(
       .slice(0, 8)
       .forEach((e) => recentIds.add(e.id));
   }
+  const recentMediaIds = new Set(
+    entries.filter((e) => recentIds.has(e.id)).map((e) => e.mediaLocalId),
+  );
 
   let ratedCount = 0;
   let positiveCount = 0;
   let negativeCount = 0;
-
-  for (const entry of entries) {
-    const item = mediaById.get(entry.mediaLocalId);
-    if (!item) continue;
-    if (entry.rating !== undefined) {
-      ratedCount++;
-      if (entry.rating >= 4) positiveCount++;
-      if (entry.rating <= 2) negativeCount++;
-    }
-    const { value: base } = entryEvidence(entry);
-    if (!base && entry.rating === undefined && !entry.isFavourite) continue;
-    const evidence = base * (recentIds.has(entry.id) ? 1.15 : 1);
-
-    // spread across feature kinds (divisors keep kinds comparable)
-    for (const g of item.genres) bump("genre", g, evidence * KIND_DIVISORS.genre / Math.max(1, item.genres.length));
-    for (const t of item.tags) bump("tag", t, evidence * KIND_DIVISORS.tag / Math.max(1, item.tags.length));
-    for (const c of item.creators ?? []) bump("creator", c, evidence * KIND_DIVISORS.creator);
-    for (const s of item.studios ?? []) bump("studio", s, evidence * KIND_DIVISORS.studio);
-    bump("type", item.mediaType, evidence * KIND_DIVISORS.type);
+  for (const e of entries) {
+    if (e.rating === undefined) continue;
+    ratedCount++;
+    if (e.rating >= 4) positiveCount++;
+    if (e.rating <= 2) negativeCount++;
   }
 
-  // explicit feature feedback (onboarding preference cards)
-  for (const fb of feedback) {
-    if (!fb.featureKey) continue;
-    const magnitude = fb.value === "liked" ? 0.3 : fb.value === "disliked" ? -0.3 : 0;
+  // per-work unique-sample accounting: a work supports a feature once,
+  // with its CURRENT opinion (evidence layer already resolved entries vs
+  // feedback — the same mediaLocalId can never appear in two signals)
+  const seenWorks = new Set<string>();
+  for (const signal of signals) {
+    const item = mediaById.get(signal.mediaLocalId);
+    if (!item) continue;
+    const recency = recentMediaIds.has(signal.mediaLocalId) ? 1.15 : 1;
+    for (const c of spreadWorkSignal(item, signal.value * recency)) {
+      const dedupeKey = `${signal.mediaLocalId}#${c.featureKey}`;
+      if (seenWorks.has(dedupeKey)) continue;
+      seenWorks.add(dedupeKey);
+      bump(c.featureKey, c.kind, c.slug, c.contribution);
+    }
+  }
+
+  // explicit feature declarations (onboarding picks + Phase 3 corrections)
+  // — deduplicated per (canonical key, direction), magnitudes from the
+  // evidence layer (correction wins, spec §4-7); suppressed features leave
+  for (const d of declarations) {
+    const magnitude = DECLARATION_MAGNITUDES[d.value];
     if (!magnitude) continue;
-    const [kindRaw, value] = fb.featureKey.split(":");
-    const kind = kindRaw as FeatureKind;
     const s =
-      stats.get(fb.featureKey) ??
-      ({ key: fb.featureKey, kind, slug: value, score: 0, sampleCount: 0 } as TasteFeatureStat);
+      stats.get(d.featureKey) ??
+      ({
+        key: d.featureKey,
+        kind: d.kind,
+        slug: d.slug,
+        score: 0,
+        sampleCount: 0,
+      } as TasteFeatureStat);
     s.score += magnitude;
     s.sampleCount += 1;
-    stats.set(fb.featureKey, s);
+    stats.set(d.featureKey, s);
   }
 
-  const features = [...stats.values()].sort(
-    (a, b) => Math.abs(b.score) - Math.abs(a.score) || (a.key < b.key ? -1 : 1),
-  );
+  const features = [...stats.values()]
+    .filter((f) => !suppressed.has(f.key))
+    .sort((a, b) => Math.abs(b.score) - Math.abs(a.score) || (a.key < b.key ? -1 : 1));
 
   const confidence =
     ratedCount < 5 ? "early" : ratedCount < 10 ? "tentative" : "established";
@@ -155,13 +191,20 @@ export function tasteInsights(
     profile.confidence === "early" ? 1 : profile.confidence === "tentative" ? 2 : 3;
   const minMagnitude =
     profile.confidence === "early" ? 0.9 : profile.confidence === "tentative" ? 1.1 : 1.4;
+  // a dismissal may carry the legacy key (`tag:slow-burn`) while the
+  // profile now holds the canonical one (`pacing:slow-burn`) — honour both
+  const dismissedKeys = new Set<string>();
+  for (const d of dismissed) {
+    dismissedKeys.add(d);
+    dismissedKeys.add(resolveFeatureKey(d).key);
+  }
   return profile.features
     .filter(
       (f) =>
-        !dismissed.has(f.key) &&
+        !dismissedKeys.has(f.key) &&
         Math.abs(f.score) >= minMagnitude &&
         f.sampleCount >= minSamples &&
-        (f.kind === "genre" || f.kind === "tag" || f.kind === "creator" || f.kind === "studio" || f.kind === "type"),
+        PREFERENCE_KINDS.includes(f.kind),
     )
     .slice(0, 10)
     .map((f) => ({
@@ -200,9 +243,5 @@ export function mostInfluentialTitles(
 }
 
 function* itemFeaturesKeys(item: MediaItem): Iterable<[string]> {
-  for (const g of item.genres) yield [featureKey("genre", g)];
-  for (const t of item.tags) yield [featureKey("tag", t)];
-  for (const c of item.creators ?? []) yield [featureKey("creator", c)];
-  for (const s of item.studios ?? []) yield [featureKey("studio", s)];
-  yield [featureKey("type", item.mediaType)];
+  for (const e of itemFeatureEntries(item)) yield [e.key];
 }

@@ -52,6 +52,9 @@ interface EchoState {
   feedback: TasteFeedback[];
   mapLayout: MapLayoutState | null;
   demoEntries: UserMediaEntry[];
+  /** Taste Universe Phase 6: the feature a Discover shelf is being explored
+   *  for (set from the Taste Universe drawer). Cleared after consumption. */
+  exploreFeatureKey: string | null;
   /** session-only preview items (Discover/coming-soon cards opened in the
    *  details drawer before being added to the library) — never persisted */
   stagedMedia: MediaItem[];
@@ -63,6 +66,8 @@ interface EchoState {
 
   hydrate: () => Promise<void>;
   setView: (v: View) => void;
+  /** Taste Universe Phase 6: open Discover with a feature-focused shelf. */
+  setExploreFeature: (featureKey: string | null) => void;
   /** select a title; pass `item` when it is not in the library yet (Discover,
    *  coming-soon) so the details drawer can render it without adding it. */
   select: (localId: string | null, item?: MediaItem) => void;
@@ -85,6 +90,15 @@ interface EchoState {
     mediaLocalId: string,
     value: FeedbackValue,
     source: TasteFeedback["source"],
+    item?: MediaItem,
+  ) => Promise<void>;
+  /** Taste Universe Phase 3 (spec §6.1-C): explicit feature correction —
+   *  "love this more / less / this is accurate / not accurate". Stored as
+   *  feature-scoped feedback records (source "manual") so they export,
+   *  import and sync like every other user signal. */
+  recordFeatureCorrection: (
+    featureKey: string,
+    value: "more" | "less" | "accurate" | "inaccurate",
   ) => Promise<void>;
   dismissInsight: (featureKey: string) => Promise<void>;
   undoDismissInsight: (featureKey: string) => Promise<void>;
@@ -142,6 +156,7 @@ export const useEchoStore = create<EchoState>((set, get) => ({
   mapLayout: null,
   demoEntries: [],
   stagedMedia: [],
+  exploreFeatureKey: null,
   view: "map",
   selectedLocalId: null,
   selectedEdge: null,
@@ -198,6 +213,7 @@ export const useEchoStore = create<EchoState>((set, get) => ({
   },
 
   setView: (v) => set({ view: v, selectedEdge: null }),
+  setExploreFeature: (featureKey) => set({ exploreFeatureKey: featureKey }),
   select: (localId, item) => {
     if (item && !get().media.some((m) => m.localId === item.localId)) {
       // session-only preview so the details drawer can render non-library cards
@@ -255,30 +271,11 @@ export const useEchoStore = create<EchoState>((set, get) => ({
     // persist media record (idempotent put)
     await db.putMedia([item]);
     await db.putEntries([entry]);
-    if (entry.rating !== undefined) {
-      const fb: TasteFeedback = {
-        id: makeId("fb"),
-        mediaLocalId: item.localId,
-        value: entry.rating >= 4 ? "liked" : entry.rating <= 2 ? "disliked" : "liked",
-        source: "rating",
-        createdAt: now(),
-      };
-      await db.putFeedback([fb]);
-      set({ feedback: [...get().feedback, fb] });
-      emitMutation({ entity: "feedback", op: "upsert", recordId: fb.id, record: fb as unknown as Record<string, unknown> });
-    }
-    if (entry.isFavourite) {
-      const fb: TasteFeedback = {
-        id: makeId("fb"),
-        mediaLocalId: item.localId,
-        value: "liked",
-        source: "favourite",
-        createdAt: now(),
-      };
-      await db.putFeedback([fb]);
-      set({ feedback: [...get().feedback, fb] });
-      emitMutation({ entity: "feedback", op: "upsert", recordId: fb.id, record: fb as unknown as Record<string, unknown> });
-    }
+    // Taste Universe Phase 1 (spec §6.3): UserMediaEntry.rating/isFavourite
+    // are the single source of truth for rating/favourite signals. No derived
+    // feedback records are created here anymore; legacy derived records
+    // (source "rating"/"favourite") remain stored but are ignored by the
+    // taste engine (prevents double counting without deleting history).
     set({
       media: get().media.some((m) => m.localId === item.localId)
         ? get().media
@@ -300,32 +297,10 @@ export const useEchoStore = create<EchoState>((set, get) => ({
     await db.putEntries([next]);
     set({ entries: get().entries.map((e) => (e.id === id ? next : e)) });
     emitMutation({ entity: "entries", op: "upsert", recordId: id, record: next as unknown as Record<string, unknown> });
-
-    // explicit rating changes produce taste feedback records
-    if (patch.rating !== undefined && patch.rating !== entry.rating) {
-      const fb: TasteFeedback = {
-        id: makeId("fb"),
-        mediaLocalId: next.mediaLocalId,
-        value: patch.rating >= 4 ? "liked" : patch.rating <= 2 ? "disliked" : "liked",
-        source: "rating",
-        createdAt: now(),
-      };
-      await db.putFeedback([fb]);
-      set({ feedback: [...get().feedback, fb] });
-      emitMutation({ entity: "feedback", op: "upsert", recordId: fb.id, record: fb as unknown as Record<string, unknown> });
-    }
-    if (patch.isFavourite !== undefined && patch.isFavourite !== entry.isFavourite) {
-      const fb: TasteFeedback = {
-        id: makeId("fb"),
-        mediaLocalId: next.mediaLocalId,
-        value: patch.isFavourite ? "liked" : "disliked",
-        source: "favourite",
-        createdAt: now(),
-      };
-      await db.putFeedback([fb]);
-      set({ feedback: [...get().feedback, fb] });
-      emitMutation({ entity: "feedback", op: "upsert", recordId: fb.id, record: fb as unknown as Record<string, unknown> });
-    }
+    // Taste Universe Phase 1 (spec §6.3): rating/favourite changes update the
+    // entry — the current signal — directly. No derived feedback records are
+    // appended (a 5★→2★ change replaces the signal instead of accumulating a
+    // second, contradictory opinion). Legacy derived records stay readable.
   },
 
   removeEntry: async (id) => {
@@ -344,12 +319,34 @@ export const useEchoStore = create<EchoState>((set, get) => ({
     }
   },
 
-  recordFeedback: async (mediaLocalId, value, source) => {
+  recordFeedback: async (mediaLocalId, value, source, item) => {
     const fb: TasteFeedback = {
       id: makeId("fb"),
       mediaLocalId,
       value,
       source,
+      createdAt: now(),
+    };
+    // Taste Universe Phase 1 (spec §6.4): work-linked feedback must be able
+    // to contribute its features to the taste profile in later sessions, so
+    // the candidate's normalized metadata is persisted (idempotent, same
+    // pattern as addTitle; provider-gated sync rules apply unchanged).
+    if (item && !get().media.some((m) => m.localId === item.localId)) {
+      await db.putMedia([item]);
+      set({ media: [...get().media, item] });
+      emitMutation({ entity: "media_items", op: "upsert", recordId: item.localId, record: item as unknown as Record<string, unknown> });
+    }
+    await db.putFeedback([fb]);
+    set({ feedback: [...get().feedback, fb] });
+    emitMutation({ entity: "feedback", op: "upsert", recordId: fb.id, record: fb as unknown as Record<string, unknown> });
+  },
+
+  recordFeatureCorrection: async (featureKey, value) => {
+    const fb: TasteFeedback = {
+      id: makeId("fb"),
+      featureKey,
+      value,
+      source: "manual",
       createdAt: now(),
     };
     await db.putFeedback([fb]);
@@ -385,15 +382,8 @@ export const useEchoStore = create<EchoState>((set, get) => ({
       };
       media.push(pick.item);
       entries.push(entry);
-      if (entry.rating !== undefined) {
-        feedback.push({
-          id: makeId("fb"),
-          mediaLocalId: pick.item.localId,
-          value: entry.rating >= 4 ? "liked" : entry.rating <= 2 ? "disliked" : "liked",
-          source: "rating",
-          createdAt: now(),
-        });
-      }
+      // Phase 1: no rating-derived feedback — the entry rating itself is the
+      // signal (spec §6.3, owner decision 2026-12-02).
     }
     for (const p of prefs) {
       feedback.push({

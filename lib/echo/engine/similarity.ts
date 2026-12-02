@@ -165,6 +165,15 @@ export function similarity(
 /**
  * Build the similarity graph over the user's library:
  * edges above the threshold, capped per node (no hairball maps).
+ *
+ * Phase 9 performance fix (spec §13.2 — hundreds of works without
+ * freezes): instead of an all-pairs O(n²) matrix, candidate pairs are
+ * prefiltered through an inverted index over raw feature keys. This is
+ * EXACT, not approximate: any pair sharing no genre/tag/creator/studio/
+ * userTag can score at most 0.25 (format .1 + era .05 + language .05 +
+ * cast .05) — below the 0.3 threshold — so it can never produce an edge
+ * and skipping it changes nothing. Determinism is unchanged (the same
+ * candidate set, sorted, flows through the same scoring).
  */
 export function buildSimilarityGraph(
   items: MediaItem[],
@@ -174,18 +183,48 @@ export function buildSimilarityGraph(
   const maxPerNode = opts.maxPerNode ?? MAX_EDGES_PER_NODE;
   const sorted = [...items].sort((a, b) => (a.localId < b.localId ? -1 : 1));
 
-  const candidateEdges: SimEdge[] = [];
-  for (let i = 0; i < sorted.length; i++) {
-    for (let j = i + 1; j < sorted.length; j++) {
-      const res = similarity(sorted[i], sorted[j], opts);
-      if (res.score >= threshold) {
-        candidateEdges.push({
-          a: sorted[i].localId,
-          b: sorted[j].localId,
-          score: res.score,
-          reasons: res.reasons,
-        });
+  // inverted index: raw feature key → item indexes (genre/tag slugs,
+  // creators, studios, user tags — every component that can push a pair
+  // over the threshold)
+  const byKey = new Map<string, number[]>();
+  const index = (key: string, i: number) => {
+    const list = byKey.get(key);
+    if (list) list.push(i);
+    else byKey.set(key, [i]);
+  };
+  sorted.forEach((item, i) => {
+    for (const g of item.genres) index(`g:${g}`, i);
+    for (const t of item.tags) index(`t:${t}`, i);
+    for (const c of item.creators ?? []) index(`c:${c}`, i);
+    for (const s of item.studios ?? []) index(`s:${s}`, i);
+    for (const u of opts.userTags?.[item.localId] ?? []) index(`u:${u}`, i);
+  });
+
+  // candidate pairs sharing ≥1 threshold-relevant feature (each pair once)
+  const pairSet = new Set<number>();
+  for (const indexes of byKey.values()) {
+    if (indexes.length < 2) continue;
+    for (let x = 0; x < indexes.length; x++) {
+      for (let y = x + 1; y < indexes.length; y++) {
+        const a = indexes[x];
+        const b = indexes[y];
+        pairSet.add(a < b ? a * 1_000_000 + b : b * 1_000_000 + a);
       }
+    }
+  }
+
+  const candidateEdges: SimEdge[] = [];
+  for (const packed of pairSet) {
+    const i = Math.floor(packed / 1_000_000);
+    const j = packed % 1_000_000;
+    const res = similarity(sorted[i], sorted[j], opts);
+    if (res.score >= threshold) {
+      candidateEdges.push({
+        a: sorted[i].localId,
+        b: sorted[j].localId,
+        score: res.score,
+        reasons: res.reasons,
+      });
     }
   }
 

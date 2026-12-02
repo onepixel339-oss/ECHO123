@@ -1,3 +1,5 @@
+import type { FeatureKind } from "./data/featureRegistry";
+
 /**
  * ECHO — Normalized domain types.
  * Mirrors the spec (section 11) with minor pragmatic refinements.
@@ -269,7 +271,13 @@ export type FeedbackValue =
   | "disliked"
   | "interested"
   | "not_for_me"
-  | "already_watched";
+  | "already_watched"
+  // Taste Universe Phase 3 (spec §6.1-C): explicit feature corrections —
+  // additive enum extension; older bundles without these still import.
+  | "more"
+  | "less"
+  | "accurate"
+  | "inaccurate";
 
 export interface TasteFeedback {
   id: string;
@@ -398,11 +406,11 @@ export interface Recommendation {
 }
 
 export interface TasteFeatureStat {
-  key: string; // "genre:mystery"
-  kind: "genre" | "tag" | "creator" | "studio" | "type";
+  key: string; // canonical registry key, e.g. "genre:mystery" / "pacing:slow-burn"
+  kind: FeatureKind; // registry kind (Phase 2) — includes the rich kinds
   slug: string;
   score: number; // signed evidence
-  sampleCount: number; // titles contributing
+  sampleCount: number; // unique works contributing
 }
 
 export type TasteConfidence = "early" | "tentative" | "established";
