@@ -503,9 +503,9 @@ import type { TasteProfile, TasteFeatureStat, TasteConfidence } from "../types";
 
 /**
  * Project a V2 profile onto the legacy v1 shape (score = netScore,
- *  sampleCount = uniqueWorkCount). Used by the old screens until they
- *  migrate; guarantees v1 consumers see the same canonical feature
- *  language as the new engine.
+ * sampleCount = uniqueWorkCount). Used by the old screens until they
+ * migrate; guarantees v1 consumers see the same canonical feature
+ * language as the new engine.
  */
 export function v2ToLegacyProfile(v2: TasteProfileV2): TasteProfile {
   const features: TasteFeatureStat[] = v2.global.map((p) => ({
