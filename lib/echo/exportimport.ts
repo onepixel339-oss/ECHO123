@@ -148,7 +148,19 @@ const feedbackSchema = z.object({
   id: z.string().min(1),
   mediaLocalId: z.string().optional(),
   featureKey: z.string().optional(),
-  value: z.enum(["liked", "disliked", "interested", "not_for_me", "already_watched"]),
+  // Taste Universe Phase 3: additive correction values (spec §12.3 — new
+  // feedback types ride a compatible enum extension; old bundles import)
+  value: z.enum([
+    "liked",
+    "disliked",
+    "interested",
+    "not_for_me",
+    "already_watched",
+    "more",
+    "less",
+    "accurate",
+    "inaccurate",
+  ]),
   source: z.enum(["rating", "favourite", "onboarding", "recommendation", "manual"]),
   createdAt: z.string(),
 });
