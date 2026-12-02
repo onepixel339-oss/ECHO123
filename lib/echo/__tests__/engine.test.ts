@@ -467,12 +467,12 @@ describe("signed taste calibration (recommendation quality 01)", () => {
       [],
       { recencyWeight: false },
     );
-    // rating 3 is ~10% of rating 5 evidence per feature, and never negative
-    const max3 = Math.max(...p3.features.map((f) => Math.abs(f.score)));
-    const max5 = Math.max(...p5.features.map((f) => Math.abs(f.score)));
-    expect(max3).toBeGreaterThan(0);
-    expect(max3).toBeLessThanOrEqual(0.11 * max5);
-    expect(p3.features.every((f) => f.score >= 0)).toBe(true);
+    // Owner decision 2026-12-02: rating 3 is strictly neutral (0.00) — a
+    // 3★-only library produces NO feature evidence at all, while the
+    // identical library rated 5 produces strong positive evidence.
+    expect(p3.features.length).toBe(0);
+    expect(p5.features.length).toBeGreaterThan(0);
+    expect(entryEvidence(lib("t:neu-a", 3)).value).toBe(0);
     // a rating-3-only library cannot even clear the closest-match floor,
     // while the identical library rated 5 produces recommendations
     const recs3 = recommendClosest(
