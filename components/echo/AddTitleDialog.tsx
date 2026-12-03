@@ -408,6 +408,13 @@ export function AddTitleDialog() {
   const [filters, setFilters] = React.useState<Filters>({});
   const debounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleRef = React.useRef<{ cancel: () => void } | null>(null);
+  // ECHO-01: monotonic search token — every runSearch bumps it, and every
+  // async callback (progressive onUpdate, promise resolution, finally)
+  // drops itself when the token moved on. Without it, a CANCELLED search
+  // still resolves with its partial snapshot and writes stale results into
+  // the NEW search's page map (results from the previous tab leaking into
+  // the newly selected one).
+  const searchTokenRef = React.useRef(0);
 
   // A2: search pagination — accumulated hits across pages. Each page's
   // snapshot lives in pageSnapsRef; the visible list is the page-ordered
@@ -475,7 +482,14 @@ export function AddTitleDialog() {
   );
 
   const runSearch = React.useCallback(
-    (q: string, pageNo = 1) => {
+    (q: string, pageNo = 1, categoriesOverride?: MediaType[]) => {
+      // ECHO-01: `categoriesOverride` lets a caller route the search with a
+      // category computed from the CURRENT interaction (e.g. the tab the
+      // user just clicked) instead of the `activeCategories` captured when
+      // this callback was created — React state updates are async, so the
+      // closure would otherwise still see the PREVIOUS tab's routing.
+      const categories = categoriesOverride ?? activeCategories;
+      const token = ++searchTokenRef.current;
       // cancel the previous in-flight search (query changed / next page)
       handleRef.current?.cancel();
       handleRef.current = null;
@@ -498,12 +512,14 @@ export function AddTitleDialog() {
       }
       setSearching(true);
       const handle = createFederatedSearch(q, {
-        categories: activeCategories,
+        categories,
         limitPerProvider: 8,
         page: pageNo,
         lang,
         onUpdate: (snap) => {
-          // progressive rendering — but never "un-finish" an older page
+          // progressive rendering — but never "un-finish" an older page,
+          // and never apply an update from a superseded search (ECHO-01)
+          if (searchTokenRef.current !== token) return;
           if (!pageSnapsRef.current.has(pageNo) || snap.done || !pageSnapsRef.current.get(pageNo)?.done) {
             pageSnapsRef.current.set(pageNo, snap);
             rederive();
@@ -513,12 +529,16 @@ export function AddTitleDialog() {
       handleRef.current = handle;
       void handle.promise
         .then((snap) => {
+          // a cancelled/superseded search must not seed the next one's pages
+          if (searchTokenRef.current !== token) return;
           pageSnapsRef.current.set(pageNo, snap);
           rederive();
           setSearched(true);
         })
         .catch(() => undefined)
-        .finally(() => setSearching(false));
+        .finally(() => {
+          if (searchTokenRef.current === token) setSearching(false);
+        });
     },
     [activeCategories, lang, rederive],
   );
@@ -541,7 +561,13 @@ export function AddTitleDialog() {
     if (query.trim()) {
       // re-run immediately with the new routing
       if (debounceRef.current) clearTimeout(debounceRef.current);
-      runSearch(query);
+      // ECHO-01: compute the routing the click just SELECTED. Calling
+      // runSearch without the override would use the `activeCategories`
+      // from the last render — i.e. the PREVIOUS tab (stale closure): the
+      // UI showed the new tab while the requests still hit the old one.
+      const nextCategories: MediaType[] =
+        c === "all" ? (interests.length ? interests : MEDIA_TYPES) : [c];
+      runSearch(query, 1, nextCategories);
     }
   };
 

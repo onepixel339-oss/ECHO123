@@ -13,7 +13,15 @@ function Switch({
     <SwitchPrimitive.Root
       data-slot="switch"
       className={cn(
-        "peer data-[state=checked]:bg-primary data-[state=unchecked]:bg-input focus-visible:border-ring focus-visible:ring-ring/50 dark:data-[state=unchecked]:bg-input/80 inline-flex h-[1.15rem] w-8 shrink-0 items-center rounded-full border border-transparent shadow-xs transition-all outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50",
+        "peer data-[state=checked]:bg-primary data-[state=unchecked]:bg-input focus-visible:border-ring focus-visible:ring-ring/50 dark:data-[state=unchecked]:bg-input/80 relative inline-flex h-[1.15rem] w-8 shrink-0 items-center rounded-full border border-transparent shadow-xs transition-all outline-none focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50",
+        // ECHO-07: the visual switch stays ~18×32px, but its INTERACTIVE
+        // area grows to ≥44×44 CSS px via an invisible pseudo-element that
+        // extends beyond the track (pointer events hit pseudo-elements of
+        // their origin element). Inset is tuned to the surrounding layout:
+        // 13px vertically (18.4 + 26 ≈ 44.4px) and 12px horizontally
+        // (32 + 24 = 56px) — no layout shift, keyboard focus ring and the
+        // checked/disabled/aria states are untouched.
+        "after:absolute after:-inset-x-3 after:-inset-y-[13px] after:content-['']",
         className
       )}
       {...props}

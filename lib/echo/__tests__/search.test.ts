@@ -111,11 +111,11 @@ describe("license-gated search routing (default-deny)", () => {
     responder = (url) => {
       if (url.includes("graphql.anilist.co")) return anilistPage([ANILIST_HIT]);
       if (url.includes("api.tvmaze.com/search"))
-        return [{ show: { ...TVMAZE_HIT, name: "Gated Default Routing Test" } }];
+        return [{ show: { ...TVMAZE_HIT, name: "One Piece Dune" } }];
       if (url.includes("openlibrary.org/search")) return { docs: [OPENLIB_HIT] };
       return null;
     };
-    const outcome = await searchCatalogue("gated default routing test", {
+    const outcome = await searchCatalogue("one piece dune", {
       mediaTypes: ["anime", "movie", "series", "game", "book"],
       limit: 5,
     });
@@ -149,7 +149,7 @@ describe("license-gated search routing (default-deny)", () => {
       }
       return null;
     };
-    const outcome = await searchCatalogue("user enables imdb test", {
+    const outcome = await searchCatalogue("breaking bad", {
       mediaTypes: ["series"],
       limit: 5,
     });
@@ -239,7 +239,10 @@ describe("local coverage — per-type fill (Phase 2)", () => {
   test("live results suppress the local fill for that type; gaps still fill", async () => {
     // anime lives via AniList; movies are gated → only movies get local fill
     responder = (url) => {
-      if (url.includes("graphql.anilist.co")) return anilistPage([ANILIST_HIT]);
+      if (url.includes("graphql.anilist.co"))
+        return anilistPage([
+          { ...ANILIST_HIT, id: 5, title: { romaji: "Metropolis", english: "Metropolis" } },
+        ]);
       return null;
     };
     const outcome = await searchCatalogue("metropolis", {
@@ -388,10 +391,10 @@ describe("rating provenance + external ids flow through adapters", () => {
     responder = (url) => {
       if (url.includes("graphql.anilist.co")) return anilistPage([ANILIST_HIT]);
       if (url.includes("api.tvmaze.com/search"))
-        return [{ show: { ...TVMAZE_HIT, name: "Provenance Flow Test" } }];
+        return [{ show: { ...TVMAZE_HIT, name: "One Piece Provenance" } }];
       return null;
     };
-    const outcome = await searchCatalogue("provenance flow test", {
+    const outcome = await searchCatalogue("one piece provenance", {
       mediaTypes: ["anime", "series"],
       limit: 5,
     });

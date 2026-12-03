@@ -371,7 +371,10 @@ describe("rate-limit handling with Retry-After", () => {
     const callsAfterFirst = anilistCalls;
     const second = await runFederatedSearch("rate limit test two", { categories: ["anime"] });
     expect(anilistCalls).toBe(callsAfterFirst); // cooldown: no new call
-    expect(second.providers.some((p) => p.id === "anilist")).toBe(false);
+    // ECHO-06: the cooling provider stays VISIBLE with an honest state —
+    // it must not silently vanish from the search
+    const secondAnilist = second.providers.find((p) => p.id === "anilist");
+    expect(secondAnilist?.status).toBe("rate_limited");
   });
 
   test("Retry-After parsing: seconds and HTTP dates", async () => {
@@ -464,7 +467,7 @@ describe("no persistent external result storage", () => {
       return null;
     };
     const before = await db.getAllMedia();
-    const snap = await runFederatedSearch("persistence guard", { categories: ["anime"] });
+    const snap = await runFederatedSearch("one piece persistence guard", { categories: ["anime"] });
     expect(snap.hits.length).toBeGreaterThan(0);
     const after = await db.getAllMedia();
     // not a single live result was persisted
@@ -736,7 +739,7 @@ describe("attribution and provenance", () => {
       if (url.includes("mediaarts-db.artmuseums.go.jp")) return { results: { bindings: [] } };
       return null;
     };
-    const snap = await runFederatedSearch("attribution test", { categories: ["anime"] });
+    const snap = await runFederatedSearch("one piece attribution test", { categories: ["anime"] });
     expect(snap.hits.length).toBeGreaterThan(0);
     for (const hit of snap.hits) {
       expect(hit.item.sourceAttribution).toBeTruthy();

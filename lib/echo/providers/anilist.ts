@@ -23,7 +23,7 @@ import {
   type ProviderSearchResult,
   type SearchFilters,
 } from "./types";
-import { cached, TTLCache } from "./cache";
+import { cached, cachedDedup, TTLCache } from "./cache";
 import { stampCatalogProvenance } from "./provenance";
 
 const API = "https://graphql.anilist.co";
@@ -254,6 +254,31 @@ const MANGA_FIELDS = `
   countryOfOrigin
 `;
 
+/** ECHO-06: run a cached+deduped AniList search, retrying once when a
+ *  JOINED in-flight request was aborted by ITS initiator (a superseded
+ *  search elsewhere) while THIS caller's signal is still healthy. Without
+ *  the retry, the joiner would surface a bogus "timeout" state. */
+async function dedupedSearch<T>(
+  cache: TTLCache<T>,
+  key: string,
+  run: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  try {
+    return await cachedDedup(cache, key, run, (v) => Array.isArray(v) && v.length === 0);
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      err.name === "AbortError" &&
+      !(signal?.aborted)
+    ) {
+      // the shared request died with someone else's cancellation — start fresh
+      return cachedDedup(cache, key, run, (v) => Array.isArray(v) && v.length === 0);
+    }
+    throw err;
+  }
+}
+
 export class AniListProvider implements CatalogueProvider {
   id = "anilist";
   label = "AniList";
@@ -275,20 +300,38 @@ export class AniListProvider implements CatalogueProvider {
     return true;
   }
 
+  /** ECHO-06: short-TTL cache + in-flight dedup for SEARCH results.
+   *  Repeated identical searches (re-opening the dialog, tab round-trips,
+   *  re-typed queries) answered from cache/joined requests instead of
+   *  hammering graphql.anilist.co — the QA session saw 36 HTTP 429s under
+   *  exactly that pattern. Only successful results are cached; failures
+   * and rate-limits are never stored. */
+  private searchCache = new TTLCache<ProviderSearchResult[]>(5 * 60_000);
+  private mangaSearchCache = new TTLCache<MediaItem[]>(5 * 60_000);
+
   async search(query: string, filters?: SearchFilters): Promise<ProviderSearchResult[]> {
-    const media = await anilistQuery(
-      `query ($s: String, $n: Int, $p: Int) {
-        Page(perPage: $n, page: $p) {
-          media(search: $s, type: ANIME, sort: SEARCH_MATCH, isAdult: false) { ${MEDIA_FIELDS} }
-        }
-      }`,
-      { s: query, n: Math.min(20, (filters?.limit ?? 8) * 2), p: Math.max(1, filters?.page ?? 1) },
+    const limit = filters?.limit ?? 8;
+    const page = Math.max(1, filters?.page ?? 1);
+    return dedupedSearch(
+      this.searchCache,
+      `anime|${query}|${limit}|${page}`,
+      async () => {
+        const media = await anilistQuery(
+          `query ($s: String, $n: Int, $p: Int) {
+          Page(perPage: $n, page: $p) {
+            media(search: $s, type: ANIME, sort: SEARCH_MATCH, isAdult: false) { ${MEDIA_FIELDS} }
+          }
+        }`,
+          { s: query, n: Math.min(20, limit * 2), p: page },
+          filters?.signal,
+        );
+        return media
+          .filter((m) => !m.isAdult)
+          .slice(0, limit)
+          .map((item) => ({ item: toMediaItem(item), sourceLabel: "AniList" }));
+      },
       filters?.signal,
     );
-    return media
-      .filter((m) => !m.isAdult)
-      .slice(0, filters?.limit ?? 8)
-      .map((item) => ({ item: toMediaItem(item), sourceLabel: "AniList" }));
   }
 
   /** Trending/popular anime — used to build a real candidate pool for Discover.
@@ -323,20 +366,27 @@ export class AniListProvider implements CatalogueProvider {
   // ---- manga (v3) -------------------------------------------------------
 
   /** Manga search — media type MANGA, light novels (format NOVEL) excluded:
-   *  they are books and are served by the book sources, never conflated. */
+   *  they are books and are served by the book sources, never conflated.
+   *  ECHO-06: cached + in-flight deduplicated like the anime search. */
   async searchManga(query: string, limit = 8, page = 1): Promise<MediaItem[]> {
-    const media = await anilistQuery(
-      `query ($s: String, $n: Int, $p: Int) {
-        Page(perPage: $n, page: $p) {
-          media(search: $s, type: MANGA, format_not_in: NOVEL, sort: SEARCH_MATCH, isAdult: false) { ${MANGA_FIELDS} }
-        }
-      }`,
-      { s: query, n: Math.min(20, limit * 2), p: Math.max(1, page) },
+    return dedupedSearch(
+      this.mangaSearchCache,
+      `manga|${query}|${limit}|${page}`,
+      async () => {
+        const media = await anilistQuery(
+          `query ($s: String, $n: Int, $p: Int) {
+          Page(perPage: $n, page: $p) {
+            media(search: $s, type: MANGA, format_not_in: NOVEL, sort: SEARCH_MATCH, isAdult: false) { ${MANGA_FIELDS} }
+          }
+        }`,
+          { s: query, n: Math.min(20, limit * 2), p: Math.max(1, page) },
+        );
+        return media
+          .filter((m) => !m.isAdult)
+          .slice(0, limit)
+          .map(toMangaItem);
+      },
     );
-    return media
-      .filter((m) => !m.isAdult)
-      .slice(0, limit)
-      .map(toMangaItem);
   }
 
   /** Manga genre pool for Discover (cached 30 min, like the anime pool). */

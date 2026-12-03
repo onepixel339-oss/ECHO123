@@ -496,7 +496,15 @@ function SeedPicker({
                       ✓
                     </span>
                   )}
-                  <span className="absolute bottom-1.5 start-1.5 rounded-sm bg-card/85 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                  {/* ECHO-05: the media type on EVERY pick card — the single
+                      source of truth is item.mediaType (never the provider
+                      name), so a book titled "Inception" can't pass for the
+                      movie. Localized for AR/EN, readable at phone sizes. */}
+                  <span className="absolute bottom-1.5 start-1.5 flex max-w-[calc(100%-3rem)] items-center gap-1 rounded-sm bg-card/85 px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground">
+                    <MediaTypeIcon type={item.mediaType} className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{t(`media.${item.mediaType}`)}</span>
+                  </span>
+                  <span className="absolute bottom-1.5 end-1.5 rounded-sm bg-card/85 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground">
                     {item.releaseYear ?? "—"}
                   </span>
                 </div>

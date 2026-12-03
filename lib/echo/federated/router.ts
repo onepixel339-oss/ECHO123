@@ -351,6 +351,47 @@ export function resolveProviderJobs(
   return [...jobs.values()];
 }
 
+/**
+ * ECHO-06: providers that WOULD have served one of these categories (every
+ * gate passed) but are currently in a rate-limit cooldown, so the engine
+ * silently skipped them. The engine surfaces them as rate_limited states so
+ * the user sees WHY a source is missing from this search ("AniList · rate
+ * limited — cooling down") instead of the source simply vanishing.
+ */
+export function cooldownSkippedProviders(
+  categories: MediaType[],
+  cooldowns?: CooldownStore,
+): { registryId: string; label: string; categories: MediaType[] }[] {
+  const out = new Map<string, { registryId: string; label: string; categories: MediaType[] }>();
+  for (const category of categories) {
+    for (const entry of CATEGORY_ROUTES[category] ?? []) {
+      const gateIds = [entry.registryId, ...(entry.gateWith ?? [])];
+      const gatePass = gateIds.every((id) => isProviderEnabled(id));
+      if (!gatePass) continue;
+      if (entry.requiresDeploymentFlag && !entry.requiresDeploymentFlag()) continue;
+      if (
+        entry.provider &&
+        typeof entry.provider.isConfigured === "function" &&
+        !entry.provider.isConfigured()
+      ) {
+        continue;
+      }
+      if (!cooldowns?.isCooling(entry.registryId)) continue; // only cooling ones
+      const existing = out.get(entry.registryId);
+      if (existing) {
+        if (!existing.categories.includes(category)) existing.categories.push(category);
+      } else {
+        out.set(entry.registryId, {
+          registryId: entry.registryId,
+          label: entry.label,
+          categories: [category],
+        });
+      }
+    }
+  }
+  return [...out.values()];
+}
+
 /** Which live providers are candidates for a category (gate-aware)?
  *  Used by the UI to show routing transparency. */
 export function routePreview(categories: MediaType[]): {

@@ -79,18 +79,61 @@ function decodeXmlEntities(s: string): string {
 
 interface BnfRecord {
   ark: string;
+  /** cleaned, displayable work title (ECHO-04) */
   title: string;
+  /** the raw dc:title as catalogued, kept for search/matching + details */
+  rawTitle: string;
   creators: string[];
   date?: string;
   publisher?: string;
   language?: string;
 }
 
+/**
+ * ECHO-04 — clean a raw BnF dc:title into a displayable work title.
+ *
+ * BnF DC titles are full bibliographic titles that embed the statement of
+ * responsibility and cataloging details, e.g. (real record, verified live):
+ *   "Astérix et les Normands ; Astérix légionnaire / texte de René Goscinny ;
+ *    dessins d'Albert Uderzo"
+ *   "Le Petit Prince [Texte imprimé] / Antoine de Saint-Exupéry"
+ * Display rules (ISBD punctuation is the separator grammar):
+ *   1. cut at " / " — the statement of responsibility (authors, illustrators)
+ *   2. cut at ". — " — the publication statement
+ *   3. drop bracketed format qualifiers ([Texte imprimé], [Image fixe]…)
+ *   4. a combined edition ("Title A ; Title B") keeps its FIRST work title
+ *      as the display title — the primary work of the record
+ *   5. trim stray separators/whitespace; never return an empty string
+ * The raw bibliographic title is preserved on the item's altTitles so it
+ * stays searchable and available in the details view.
+ */
+export function cleanBnfTitle(raw: string): string {
+  let t = raw;
+  // 1) statement of responsibility
+  const slash = t.indexOf(" / ");
+  if (slash > 0) t = t.slice(0, slash);
+  // 2) publication statement (ISBD ". — " or ". -- ")
+  const pub = t.search(/\.\s*[—–-]{1,2}\s/);
+  if (pub > 0) t = t.slice(0, pub);
+  // 3) bracketed cataloging qualifiers
+  t = t.replace(/\s*\[[^\]]*\]\s*/g, " ");
+  // 4) combined edition: keep the first work
+  const semi = t.indexOf(" ; ");
+  if (semi > 0) t = t.slice(0, semi);
+  // 5) tidy separators + collapse whitespace
+  t = t
+    .replace(/[\s.:,;/–—]+$/u, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return t || raw.trim();
+}
+
 /** Split one <srw:record>…</srw:record> block into its DC fields. */
 export function parseBnfRecord(block: string): BnfRecord | null {
-  const title = extractTagValues(block, "title")[0];
+  const rawTitle = extractTagValues(block, "title")[0];
   const ark = extractTagValues(block, "recordIdentifier")[0];
-  if (!title || !ark) return null;
+  if (!rawTitle || !ark) return null;
+  const title = cleanBnfTitle(rawTitle);
   const creators = extractTagValues(block, "creator")
     .map((c) =>
       // "Goscinny, René (1926-1977). Auteur du texte" → "Goscinny, René"
@@ -101,7 +144,7 @@ export function parseBnfRecord(block: string): BnfRecord | null {
   const date = extractTagValues(block, "date")[0];
   const publisher = extractTagValues(block, "publisher")[0];
   const language = extractTagValues(block, "language")[0];
-  return { ark, title, creators, date, publisher, language };
+  return { ark, title, rawTitle, creators, date, publisher, language };
 }
 
 /** Categorize a BnF record: comics when the record carries a comics
@@ -189,6 +232,9 @@ export class BnfProvider implements CatalogueProvider {
           format: formatForType(type) as MediaFormat,
           subtype: "edition", // BnF records are bibliographic editions
           title: rec.title,
+          // ECHO-04: the raw bibliographic title stays with the record —
+          // searchable (relevance gate) and available in details
+          altTitles: rec.rawTitle !== rec.title ? [rec.rawTitle] : undefined,
           creators: rec.creators.length ? rec.creators : undefined,
           studios: rec.publisher ? [rec.publisher] : undefined,
           releaseYear: year && Number.isFinite(year) && year > 800 && year < 2200 ? year : undefined,

@@ -196,8 +196,33 @@ test("add dialog keeps touch-comfortable category chips and facet selects", asyn
   const g = await measure(page);
   expect(g.overflowX, "dialog open horizontal overflow").toBeLessThanOrEqual(1);
 
-  // facet selects (render once results with facets exist) are h-9
-  await page.getByPlaceholder("Search the catalogue…").fill("test");
+  // facet selects (render once results with facets exist) are h-9.
+  // Override AniList with several same-query fixtures of DIFFERENT years —
+  // the FilterBar only renders selects when a facet has >1 value.
+  await page.route("**/graphql.anilist.co/*", (route) => {
+    const body = route.request().postDataJSON() as { query?: string } | null;
+    const isManga = body?.query?.includes("type: MANGA") ?? false;
+    const media = isManga
+      ? []
+      : [1998, 2004, 2021].map((year, i) => ({
+          id: 3000 + i,
+          title: { romaji: `Bebop Era ${year}`, english: `Bebop Era ${year}` },
+          description: "Facet fixture. Test synopsis.",
+          startDate: { year },
+          genres: ["Action"],
+          tags: [],
+          format: "TV",
+          siteUrl: `https://anilist.co/anime/${3000 + i}`,
+          isAdult: false,
+          countryOfOrigin: "JP",
+        }));
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ data: { Page: { media } } }),
+    });
+  });
+  await page.getByPlaceholder("Search the catalogue…").fill("bebop");
   await expect
     .poll(() => dialog.locator("select").count(), { timeout: 15_000 })
     .toBeGreaterThan(0);

@@ -233,7 +233,34 @@ for (const vp of VIEWPORTS) {
     // header + search stay reachable above the scrolling results
     await expect(dialog.getByPlaceholder("Search the catalogue…")).toBeVisible();
 
-    await searchCatalogueFor(page, "test");
+    // a query with MANY matching results — the results region must actually
+    // overflow and scroll on phones. Override AniList with 8 matching rows
+    // (the shared fixtures alone match "little prince" with a single book).
+    await page.route("**/graphql.anilist.co/*", (route) => {
+      const body = route.request().postDataJSON() as { query?: string } | null;
+      const isManga = body?.query?.includes("type: MANGA") ?? false;
+      const media = isManga
+        ? []
+        : Array.from({ length: 8 }, (_, i) => ({
+            id: 6000 + i,
+            title: { romaji: `Prince Era ${i + 1}`, english: `Prince Era ${i + 1}` },
+            description: "Scroll-region fixture. Test synopsis.",
+            startDate: { year: 2000 + i },
+            genres: ["Drama"],
+            tags: [],
+            format: "TV",
+            siteUrl: `https://anilist.co/anime/${6000 + i}`,
+            coverImage: { large: "https://img.example.test/anilist/pe.jpg" },
+            isAdult: false,
+            countryOfOrigin: "JP",
+          }));
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ data: { Page: { media } } }),
+      });
+    });
+    await searchCatalogueFor(page, "prince");
     const resultsRegion = dialog.locator(".echo-scroll").first();
     await expectScrollable(resultsRegion, "dialog results region", isPhone);
     await expectWithinViewport(page, dialog, "add dialog with results");
@@ -299,7 +326,7 @@ for (const vp of [
     await expect(dialog).toBeVisible();
     await waitForEnterAnimation(dialog);
     await expectWithinViewport(page, dialog, "Arabic add dialog");
-    await page.getByPlaceholder("ابحث في الكتالوج…").fill("test");
+    await page.getByPlaceholder("ابحث في الكتالوج…").fill("bebop");
     await expect
       .poll(() => page.locator("dialog li, [role='dialog'] li").count(), { timeout: 15_000 })
       .toBeGreaterThan(0);

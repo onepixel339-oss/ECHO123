@@ -83,8 +83,8 @@ test("a full paginated provider page offers Show more, which loads page 2", asyn
         ? [
             {
               id: 9001,
-              title: { romaji: "Second Page Sirius", english: "Second Page Sirius" },
-              description: "Only reachable via Show more. Test synopsis.",
+              title: { romaji: "Second Page Sirius Deep Tail", english: "Second Page Sirius Deep Tail" },
+              description: "Only reachable via Show more (a deep-tail match, like page 2 really answers). Test synopsis.",
               startDate: { year: 2015 },
               genres: ["Sci-Fi"],
               tags: [],

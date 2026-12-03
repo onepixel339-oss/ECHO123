@@ -40,7 +40,7 @@ describe("AniList anime + manga job split (jobKey collision regression)", () => 
     }) as typeof fetch;
 
     try {
-      const snap = await runFederatedSearch("split regression", {
+      const snap = await runFederatedSearch("bebop champloo yotsuba", {
         categories: ["anime", "manga"],
         limitPerProvider: 8,
         includeLocal: false,

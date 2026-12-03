@@ -162,6 +162,109 @@ export interface DedupInput {
   isLive: boolean;
 }
 
+/* --------------------- relevance gate (ECHO-03, QA audit) --------------------- */
+
+/**
+ * Word tokens of a string, normalized with the same Arabic folding rules as
+ * normalizeTitle but keeping word boundaries (normalizeTitle concatenates
+ * everything, which loses token structure). Tokens under 2 characters are
+ * dropped (stopwords like "a", "of", "و").
+ */
+export function meaningfulTokens(s: string): string[] {
+  return s
+    .toLowerCase()
+    .normalize("NFKC")
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
+    .replace(/[\u0622\u0623\u0625\u0671]/g, "\u0627")
+    .replace(/\u0629/g, "\u0647")
+    .replace(/\u0649/g, "\u064A")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((t) => t.length >= 2);
+}
+
+/** Levenshtein distance, capped for the small fuzzy-token rule below. */
+function editDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > 2) return 3; // early out: already beyond the cap
+  const prev = new Array<number>(n + 1);
+  const curr = new Array<number>(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= n; j++) prev[j] = curr[j];
+  }
+  return prev[n];
+}
+
+/**
+ * Does one query token match one surface (title/genre/tag/creator) token?
+ * Match rules, loosest last:
+ *   - exact equality ("conan" == "conan")
+ *   - the surface token starts with the query token ("spiri" → "spirited")
+ *   - the query token (≥5 chars) appears inside the surface token
+ *     ("pirited" inside "spirited" — typo-tolerant fragments)
+ *   - small typo tolerance: query tokens of ≥4 chars match a surface token
+ *     within edit distance 1 ("colour" ~ "color", "beebop" ~ "bebop")
+ */
+function tokenMatches(queryToken: string, surfaceToken: string): boolean {
+  if (queryToken === surfaceToken) return true;
+  if (surfaceToken.startsWith(queryToken)) return true;
+  if (queryToken.length >= 5 && surfaceToken.includes(queryToken)) return true;
+  if (queryToken.length >= 4 && editDistance(queryToken, surfaceToken) <= 1) return true;
+  return false;
+}
+
+/**
+ * ECHO-03 relevance gate: is this hit actually about what the user typed?
+ *
+ * Some live providers answer with fuzzy matches that share only a number or
+ * a meaningless fragment (verified live: Inventaire returned "Write and
+ * Wipe ABC 123" for the query "xqzvwjkkk123"). The engine now filters hits
+ * that have NO meaningful relationship to the query, so those queries show
+ * the honest "No results" state instead of unrelated titles.
+ *
+ * A hit is relevant when ANY of these holds:
+ *  1. a normalized title variant (display / original / Arabic / alternative)
+ *     equals the normalized query or CONTAINS it as a substring — the whole
+ *     query found inside a title keeps prefix partial search ("Spiri" →
+ *     "Spirited Away") and legitimate numbers ("007", "2046") working;
+ *  2. ANY query token matches a title / genre / tag / creator / cast token
+ *     under the rules above (match-any, not match-all: "harry potter book"
+ *     must keep matching the Harry Potter titles).
+ * Queries that normalize to nothing (symbols/punctuation only, e.g. "%$#@!")
+ * match nothing — every hit is filtered and the no-results state shows.
+ */
+export function hitIsRelevant(query: string, item: MediaItem): boolean {
+  const qFull = normalizeTitle(query);
+  if (!qFull) return false;
+
+  const variants = [item.title, item.titleAr, item.originalTitle, ...(item.altTitles ?? [])]
+    .filter(Boolean)
+    .map((v) => normalizeTitle(v as string))
+    .filter(Boolean);
+  // 1) whole-query containment (exact, prefix, infix — the classic partial search)
+  if (variants.some((v) => v === qFull || v.includes(qFull))) return true;
+
+  // 2) token-level match-any against the matchable surface
+  const qTokens = meaningfulTokens(query);
+  if (!qTokens.length) return false;
+  const surfaceTokens: string[] = [];
+  for (const v of [item.title, item.titleAr, item.originalTitle, ...(item.altTitles ?? [])]) {
+    if (v) surfaceTokens.push(...meaningfulTokens(v));
+  }
+  for (const g of item.genres) surfaceTokens.push(...meaningfulTokens(g));
+  for (const tg of item.tags ?? []) surfaceTokens.push(...meaningfulTokens(tg));
+  for (const c of item.creators ?? []) surfaceTokens.push(...meaningfulTokens(c));
+  for (const c of item.cast ?? []) surfaceTokens.push(...meaningfulTokens(c));
+  return qTokens.some((qt) => surfaceTokens.some((st) => tokenMatches(qt, st)));
+}
+
 /** Build the deduplicated, merged hits from provider results.
  *  Deterministic: same inputs always produce the same output order. */
 export function dedupeAndMerge(inputs: DedupInput[]): FederatedHit[] {

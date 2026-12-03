@@ -1103,10 +1103,12 @@ describe("artwork: failed images fall through to the next source", () => {
 
 describe("artwork: caching, dedupe and request discipline", () => {
   test("a resolved record is cached — the second resolve makes no network call", async () => {
-    const item = mediaItem({ localId: "echo-demo:death-note", title: "Death Note", mediaType: "anime", releaseYear: 2006 });
+    // unique title: the provider-level search cache (ECHO-06) must not be
+    // pre-warmed by an earlier test's "Death Note" search
+    const item = mediaItem({ localId: "echo-demo:cache-probe-alpha", title: "Cache Probe Alpha", mediaType: "anime", releaseYear: 2006 });
     fetchResponder = (url) => {
       if (url.includes("graphql.anilist.co")) {
-        return { data: { Page: { media: [anilistAnimeHit(1, "Death Note", 2006, "https://s4.anilist.co/file/dn.jpg")] } } };
+        return { data: { Page: { media: [anilistAnimeHit(1, "Cache Probe Alpha", 2006, "https://s4.anilist.co/file/alpha.jpg")] } } };
       }
       return null;
     };
@@ -1369,10 +1371,11 @@ describe("Trakt artwork proxy route: compliant caching", () => {
 
 describe("artwork: PosterTile / MapCanvas shared behaviour", () => {
   test("both surfaces get the identical URL from the shared resolver", async () => {
-    const item = mediaItem({ localId: "echo-demo:death-note", title: "Death Note", mediaType: "anime", releaseYear: 2006 });
+    // unique title (ECHO-06 provider search cache isolation)
+    const item = mediaItem({ localId: "echo-demo:cache-probe-beta", title: "Cache Probe Beta", mediaType: "anime", releaseYear: 2006 });
     fetchResponder = (url) => {
       if (url.includes("graphql.anilist.co")) {
-        return { data: { Page: { media: [anilistAnimeHit(1, "Death Note", 2006, "https://s4.anilist.co/file/dn.jpg")] } } };
+        return { data: { Page: { media: [anilistAnimeHit(1, "Cache Probe Beta", 2006, "https://s4.anilist.co/file/beta.jpg")] } } };
       }
       return null;
     };

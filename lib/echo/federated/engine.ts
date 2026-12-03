@@ -22,8 +22,8 @@ import { DemoProvider } from "../providers/demo";
 import { searchCatalogShards } from "../catalogShards";
 import { isProviderEnabled } from "../providers/registry";
 import { TTLCache } from "../providers/cache";
-import { resolveProviderJobs, type CooldownStore, type ResolvedProviderJob } from "./router";
-import { dedupeAndMerge, normalizeTitle, type DedupInput } from "./dedupe";
+import { resolveProviderJobs, cooldownSkippedProviders, type CooldownStore, type ResolvedProviderJob } from "./router";
+import { dedupeAndMerge, hitIsRelevant, normalizeTitle, type DedupInput } from "./dedupe";
 import type {
   FederatedHit,
   FederatedSearchHandle,
@@ -82,23 +82,29 @@ export function federatedCooldowns(): { id: string; until: number }[] {
 
 /* ------------------------------ ordering ------------------------------ */
 
-/** Exact/prefix title matches float to the top (all variants, incl. Arabic). */
+/** Exact/prefix title matches float to the top (all variants, incl. Arabic).
+ * ECHO-03: hits with NO meaningful relationship to the query are dropped
+ * entirely (fuzzy providers answering garbage queries with unrelated
+ * titles) — the no-results state must be reachable and honest. Separate
+ * sections (Google Books branding rule) never pass through here: their
+ * contract is verbatim rendering in provider order. */
 function relevanceOrder(hits: FederatedHit[], query: string): FederatedHit[] {
+  const relevant = hits.filter((h) => hitIsRelevant(query, h.item));
   const qNorm = normalizeTitle(query);
-  if (qNorm.length < 2) return interleaveByProvider(hits);
+  if (qNorm.length < 2) return interleaveByProvider(relevant);
   const titlesOf = (h: FederatedHit) => {
     const i = h.item;
     return [i.title, i.titleAr, i.originalTitle, ...(i.altTitles ?? [])]
       .filter(Boolean)
       .map((t) => normalizeTitle(t as string));
   };
-  const exact = hits.filter((h) => titlesOf(h).some((t) => t === qNorm));
-  const starts = hits.filter((h) => {
+  const exact = relevant.filter((h) => titlesOf(h).some((t) => t === qNorm));
+  const starts = relevant.filter((h) => {
     const ts = titlesOf(h);
     return !ts.some((t) => t === qNorm) && ts.some((t) => t.startsWith(qNorm) || t.includes(qNorm));
   });
-  if (!exact.length && !starts.length) return interleaveByProvider(hits);
-  const rest = hits.filter((h) => !exact.includes(h) && !starts.includes(h));
+  if (!exact.length && !starts.length) return interleaveByProvider(relevant);
+  const rest = relevant.filter((h) => !exact.includes(h) && !starts.includes(h));
   return [...interleaveByProvider(exact), ...interleaveByProvider(starts), ...interleaveByProvider(rest)];
 }
 
@@ -318,6 +324,22 @@ export function createFederatedSearch(
         categories: [...job.categories],
         count: 0,
         paginated: Boolean(job.provider.paginated),
+      });
+    }
+
+    // ECHO-06: providers skipped because of an ACTIVE rate-limit cooldown
+    // stay visible with an honest state — the user must see that e.g.
+    // AniList exists but is cooling down, not that it silently vanished.
+    // (No request is made for them; they settle immediately.)
+    for (const skipped of cooldownSkippedProviders(categories, cooldownStore)) {
+      if (states.has(`${skipped.registryId}:${skipped.registryId}`)) continue;
+      states.set(`cooldown:${skipped.registryId}`, {
+        id: skipped.registryId,
+        label: skipped.label,
+        status: "rate_limited",
+        categories: [...skipped.categories],
+        count: 0,
+        errorCode: "rate_limited",
       });
     }
 
