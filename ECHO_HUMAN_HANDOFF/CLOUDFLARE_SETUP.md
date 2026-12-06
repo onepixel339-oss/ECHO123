@@ -2,8 +2,15 @@
 
 *Nothing has been deployed and NO production Cloudflare setting was modified
 by the implementation. This is the execution runbook for the OWNER. The
-Stage-1 PoC proved the vinext path locally (0.65 MiB gzipped vs the 3 MiB
-Free limit, 4.6× headroom; full report: `docs/workers-poc/POC_REPORT.md`).*
+`infra/cloudflare-staging-prep` branch carries the complete vinext setup
+(vinext 1.4.7, `vite.config.ts` + `cloudflare.config.ts`, Worker
+`echo-staging`) and was verified locally on 2026-12-06: Worker script
+**2.77 MiB raw / 0.81 MiB gzipped against the CURRENT limit of 64 MiB
+uncompressed per Worker (≈4% used; there is no compressed limit)**, all
+local gates green (917 unit, 71 e2e, 47 sync-DB, lint, typecheck, both
+`next build` and `vite build`). Stage walkthrough: 
+`docs/runbooks/CLOUDFLARE_STAGING_RUNBOOK.md`; historical PoC: 
+`docs/workers-poc/POC_REPORT.md`.*
 
 **Companion docs:** staging walkthrough with build/verify steps:
 `docs/runbooks/CLOUDFLARE_STAGING_RUNBOOK.md` · Arabic deployment guide:
@@ -17,23 +24,25 @@ Free limit, 4.6× headroom; full report: `docs/workers-poc/POC_REPORT.md`).*
 | --- | --- | --- |
 | Name (example) | `echo` | `echo-staging` |
 | Purpose | The public app | Safe testing of new builds/secrets |
-| Deploy | `bunx wrangler deploy --name echo` | `bunx wrangler deploy --name echo-staging` |
-| Secrets | Set per §3 with `--name echo` | Same commands with `--name echo-staging` |
+| Config source | `cloudflare.config.ts` (the Worker name lives there — e.g. a mode-based config selects `echo` for production mode) | `cloudflare.config.ts` (`echo-staging`, already on the branch) |
+| Deploy | `bun run deploy:vinext` (builds + ships; the `cf` CLI reads `cloudflare.config.ts`) | `bun run deploy:vinext` |
+| Secrets | Set per §3 with `--worker echo` | Same commands with `--worker echo-staging` |
 | Custom domain (optional) | Workers & Pages → the Worker → **Custom Domains** | not needed |
 
 Deploy staging FIRST, verify it (see §6), then deploy production. Rollback
-for either: `wrangler deployments rollback --name <worker>`.
+for either: §9 (`cf workers versions list` + `cf workers deployments create`,
+or the dashboard's instant rollback).
 
 ## 2. The four variable classes (read before touching anything)
 
 Next.js **inlines every `NEXT_PUBLIC_*` variable into the client bundle at
-build time**. A `wrangler secret` set after the build is visible only to
-the server runtime — it never reaches the already-compiled browser bundle.
+build time**. A secret set after the build (via the `cf` CLI) is visible only
+to the server runtime — it never reaches the already-compiled browser bundle.
 Mixing the classes up is the most common reason a provider "stays off".
 
 | Class | Where it lives | Examples | Change requires |
 | --- | --- | --- | --- |
-| **Runtime secret** (server-only, never browser) | `wrangler secret put` | `TRAKT_CLIENT_ID`, `IGDB_CLIENT_ID`, `IGDB_CLIENT_SECRET`, `TMDB_READ_ACCESS_TOKEN`, `GOOGLE_BOOKS_API_KEY`, `EUROPEANA_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `UPSTASH_REDIS_REST_URL/TOKEN` | No rebuild (effective on next request) |
+| **Runtime secret** (server-only, never browser) | `cf workers secrets update` | `TRAKT_CLIENT_ID`, `IGDB_CLIENT_ID`, `IGDB_CLIENT_SECRET`, `TMDB_READ_ACCESS_TOKEN`, `GOOGLE_BOOKS_API_KEY`, `EUROPEANA_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `UPSTASH_REDIS_REST_URL/TOKEN` | No rebuild (effective on next request) |
 | **Build-time variable** (public-by-design key) | `.env` / build environment before `bun run build:vinext` | `NEXT_PUBLIC_RAWG_API_KEY` (the ONLY public API key by design) | Rebuild + redeploy |
 | **Feature flag** (public-by-design, `1`/unset) | `.env` / build environment | `NEXT_PUBLIC_TRAKT_ENABLED`, `NEXT_PUBLIC_IGDB_ENABLED`, `NEXT_PUBLIC_TMDB_ENABLED`, `NEXT_PUBLIC_GBOOKS_ENABLED`, `NEXT_PUBLIC_EUROPEANA_ENABLED` | Rebuild + redeploy |
 | **Optional setting** | any | `ECHO_VERSION` | — |
@@ -44,20 +53,22 @@ then report "not configured" / stay on the local catalogue).
 ## 3. Runtime secrets — production worker
 
 ```bash
-# enter each when prompted; values are never echoed, never committed
-bunx wrangler secret put TRAKT_CLIENT_ID        --name echo
-bunx wrangler secret put IGDB_CLIENT_ID         --name echo
-bunx wrangler secret put IGDB_CLIENT_SECRET     --name echo
-bunx wrangler secret put TMDB_READ_ACCESS_TOKEN --name echo
-bunx wrangler secret put GOOGLE_BOOKS_API_KEY   --name echo
-bunx wrangler secret put EUROPEANA_API_KEY      --name echo
+# one-time login first:  bunx cf auth login
+# enter each value when prompted; values are never echoed, never committed
+# (avoid --text on a shared terminal — it lands in shell history)
+bunx cf workers secrets update TRAKT_CLIENT_ID        --worker echo
+bunx cf workers secrets update IGDB_CLIENT_ID         --worker echo
+bunx cf workers secrets update IGDB_CLIENT_SECRET     --worker echo
+bunx cf workers secrets update TMDB_READ_ACCESS_TOKEN --worker echo
+bunx cf workers secrets update GOOGLE_BOOKS_API_KEY   --worker echo
+bunx cf workers secrets update EUROPEANA_API_KEY      --worker echo
 # only when cloud sync is deployed:
-bunx wrangler secret put NEXT_PUBLIC_SUPABASE_URL      --name echo
-bunx wrangler secret put NEXT_PUBLIC_SUPABASE_ANON_KEY --name echo
-bunx wrangler secret put SUPABASE_SERVICE_ROLE_KEY     --name echo
+bunx cf workers secrets update NEXT_PUBLIC_SUPABASE_URL      --worker echo
+bunx cf workers secrets update NEXT_PUBLIC_SUPABASE_ANON_KEY --worker echo
+bunx cf workers secrets update SUPABASE_SERVICE_ROLE_KEY     --worker echo
 # only when the shared KV rate limiter is wanted (falls back to in-memory):
-bunx wrangler secret put UPSTASH_REDIS_REST_URL   --name echo
-bunx wrangler secret put UPSTASH_REDIS_REST_TOKEN --name echo
+bunx cf workers secrets update UPSTASH_REDIS_REST_URL   --worker echo
+bunx cf workers secrets update UPSTASH_REDIS_REST_TOKEN --worker echo
 ```
 
 Note: `NEXT_PUBLIC_SUPABASE_URL/ANON_KEY` are public-by-design (RLS-protected
@@ -141,8 +152,9 @@ proxy configured, upstream accepting — end to end.
 - [ ] Cloudflare account (Free plan) + `*.workers.dev` subdomain claimed.
 - [ ] Staging worker deployed and verified first (staging runbook §4 checks).
 - [ ] Runtime secrets set on the production worker (§3).
-- [ ] `.env` build variables present, then `bun run build:vinext` +
-      `bunx wrangler deploy --name echo`.
+- [ ] `.env` build variables present, then `bun run deploy:vinext`
+      (builds and ships in one command; `bunx cf deploy` is the direct CLI
+      equivalent and accepts `--dry-run` to validate without uploading).
 - [ ] `/api/health` shows `credentials`+`buildFlag`+`registryEnabled` = true
       for every provider you configured.
 - [ ] `/api/health?verify=1` shows `verified: true` for every configured
@@ -161,7 +173,11 @@ proxy configured, upstream accepting — end to end.
 - Cloudflare Workers Free: 100,000 requests/day; **static asset requests
   are free and unlimited**; resets at midnight UTC; excess returns
   **Error 1027** (the client's transport classifier handles it — tested by
-  W-1…W-6). 10 ms CPU/invocation; 3 MiB Worker size; 5 cron triggers.
+  W-1…W-6). 10 ms CPU/invocation; **64 MiB Worker size, measured
+  UNCOMPRESSED — there is no compressed-size limit (verified against the
+  official limits page 2026-12-06; the old 3 MiB figure is obsolete — the
+  staging-prep Worker is 2.77 MiB raw / 0.81 MiB gzipped, ≈4% of the
+  limit)**.
 - IGDB: 4 requests/second per token (the proxy paces itself below this
   with a concurrency-safe serialized scheduler; per-IP 30/min and
   per-instance 240/min budgets apply — see `lib/echo/providers/igdb.ts`).
@@ -176,8 +192,13 @@ proxy configured, upstream accepting — end to end.
 ## 9. Rollback
 
 ```bash
-bunx wrangler deployments rollback --name echo
+bunx cf workers versions list --worker echo      # find the last good version
+bunx cf workers deployments create --worker echo # point traffic back at it
 ```
+
+(The Workers & Pages dashboard also offers instant rollback on the Worker's
+versions screen. `cf deploy --bypass-deployment-checks` is only needed if a
+secret changed since that version.)
 
 The Vercel legacy deployment (if any) stays untouched until the production
 cutover decision (owner's, on staging evidence).

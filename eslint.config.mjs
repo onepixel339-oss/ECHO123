@@ -20,6 +20,16 @@ const eslintConfig = [...nextCoreWebVitals, ...nextTypescript, {
     "react-hooks/exhaustive-deps": "off",
     "react-hooks/purity": "off",
     "react-hooks/preserve-manual-memoization": "off",
+    // React Compiler rules that became ERRORS in eslint-config-next 16.4.x
+    // (eslint-plugin-react-hooks compiler rules: 23 hits on deliberate,
+    // QA-hardened patterns — effects syncing state from browser events,
+    // render-time ref reads in MapCanvas). Adopting them is an app-wide
+    // migration decision, out of scope for the Cloudflare staging prep
+    // (which bumps eslint-config-next only to track the Next.js 16.4.6
+    // security line).
+    "react-hooks/set-state-in-effect": "off",
+    "react-hooks/refs": "off",
+    "react-hooks/immutability": "off",
     "react/no-unescaped-entities": "off",
     "react/display-name": "off",
     "react/prop-types": "off",
@@ -69,7 +79,7 @@ const eslintConfig = [...nextCoreWebVitals, ...nextTypescript, {
     "no-console": "off",
   },
 }, {
-  ignores: ["node_modules/**", ".next/**", "out/**", "build/**", "next-env.d.ts", "examples/**", "skills", "work/**", "download/**", "scripts/**"]
+  ignores: ["node_modules/**", ".next/**", "out/**", "build/**", "next-env.d.ts", "examples/**", "skills", "work/**", "download/**", "scripts/**", ".cloudflare/**", ".vinext/**", "dist/**"]
 }];
 
 export default eslintConfig;

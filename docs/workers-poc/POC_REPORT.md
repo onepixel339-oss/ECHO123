@@ -1,5 +1,34 @@
 # ECHO — Cloudflare Workers Compatibility PoC Report (Phase 1 / P0)
 
+> ## ⚠️ 2026-12-06 update — read before using the numbers below
+>
+> This report is the **historical record of the 2026-11-25 PoC**. It has been
+> **superseded by the `infra/cloudflare-staging-prep` branch** (vinext setup
+> committed to the repo, full local battery re-run). What changed since the
+> PoC — do NOT trust the PoC numbers for the current app:
+>
+> - **The 3 MiB size limit quoted throughout is OBSOLETE.** The current
+>   official limit is **64 MiB UNCOMPRESSED per Worker (both plans), with no
+>   compressed-size limit** (verified 2026-12-06). The staging-prep Worker
+>   measures **2.77 MiB raw / 0.81 MiB gzipped ≈ 4% of the limit**.
+> - **AI features were removed** after the PoC: the `ask`/`companion`/
+>   `weekly` routes no longer exist, and `z-ai-web-dev-sdk` is no longer a
+>   dependency — the P-2 AI rows and the whole P-SDK gate are historical.
+> - **Test suites grew**: 333 → **917** domain/unit tests, 25 → **71** e2e
+>   tests (14 spec files incl. Arabic/RTL, offline, settings-touch).
+> - **Toolchain on the branch**: vinext **1.4.7**, next **16.4.6**
+>   (security line), react/react-dom **19.3.1**, `@cloudflare/vite-plugin`
+>   2.0.0-rc.9, compatibility date 2026-12-06 (Node compat on by default).
+> - **§3 item 1 is IMPLEMENTED** on the branch (`output: "standalone"` is
+>   now conditional on `VINEXT=1`); **§3 item 2 was a false positive** (the
+>   flagged files already derive `__dirname` from `import.meta.url`).
+> - Deploy commands moved from `wrangler` to the **`cf` CLI**
+>   (`cf deploy`, `cf workers secrets update`); see
+>   `docs/runbooks/CLOUDFLARE_STAGING_RUNBOOK.md` for the current,
+>   verified command set.
+>
+> Everything below the line is kept unchanged as the PoC-era evidence.
+
 **Date:** 2026-11-25 (re-executed and verified end-to-end in a clean isolated copy the same day; every number below is from this run)
 **Executor:** Phase 1 lead engineer (per the Transformation Master Plan Revision 1.3 PATCH1, §10.2.5 / §12.1 stage P0)
 **Scope:** isolated compatibility assessment + proof of concept. **The Vercel production deployment was never touched. No migration happened.** This report informs owner decision D-28 only.

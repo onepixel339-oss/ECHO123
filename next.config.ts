@@ -1,8 +1,16 @@
 import type { NextConfig } from "next";
 import { contentSecurityPolicy } from "./lib/echo/providers/registry";
 
+// Cloudflare Workers (vinext) path: the Worker bundle in .cloudflare/output IS
+// the deploy artifact, and vinext's extra standalone emitter conflicts with the
+// Cloudflare vite plugin ("No build output found in dist" — cloudflare/vinext
+// #2966). The vinext scripts export VINEXT=1, so this stays "standalone" for
+// every Next.js CLI invocation (next build / next dev) and is omitted only on
+// the vinext path. The original standalone deployment is unchanged.
+const isVinext = process.env.VINEXT === "1";
+
 const nextConfig: NextConfig = {
-  output: "standalone",
+  output: isVinext ? undefined : "standalone",
   reactStrictMode: false,
   devIndicators: false,
   // allow the sandbox preview proxy to fetch /_next/* assets without warnings
