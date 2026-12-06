@@ -3,27 +3,46 @@
 *Prepared locally; execution waits for the owner's Cloudflare account (the
 human checkpoint). Nothing here has been deployed or claimed as deployed.*
 
-## Proven by the Stage-1 PoC (docs/workers-poc/POC_REPORT.md)
+## Proven by the `infra/cloudflare-staging-prep` branch (2026-12-06; supersedes the Stage-1 PoC numbers)
 
-- **vinext 1.4.6** is the adapter (OpenNext remains the documented fallback
-  only if a deploy-gated gate later fails — P-7 was N/A).
-- Local workerd build green: **0.65 MiB gzipped vs the 3.00 MiB Free limit
-  (4.6× headroom)**; static assets 1.61 MiB / 33 files via Workers Assets
-  (free, unlimited); e2e green against the local workerd preview.
-- Two one-line repo fixes identified for the vinext path: remove
-  `output: "standalone"` for vinext builds (kept for Next standalone) and
-  drop the dead `__dirname` declarations in `eslint.config.mjs`.
+- **vinext 1.4.7** is the adapter, installed and configured ON THE BRANCH
+  (`vite.config.ts` + `cloudflare.config.ts`, Worker `echo-staging`,
+  compatibility date 2026-12-06 — Node.js compat enabled by default, no
+  manual `nodejs_compat` flag; `next dev`/`next build` still work
+  unchanged, `output: "standalone"` kept via a VINEXT=1 conditional).
+- Local workerd build green: **Worker script 2.77 MiB raw / 0.81 MiB
+  gzipped against the CURRENT limit of 64 MiB UNCOMPRESSED per Worker
+  (≈4% used — there is no compressed-size limit; the old 3 MiB figure
+  from the PoC era is obsolete)**; static assets 2.03 MiB via Workers
+  Assets (free, unlimited requests).
+- Both PoC-identified repo fixes are DONE on the branch: `output:
+  "standalone"` is now conditional (Next standalone path untouched), and
+  the `__dirname` flags in `eslint.config.mjs`/`supabase/local/util.ts`
+  turned out to be false positives (both files already derive it from
+  `import.meta.url` — no change needed).
+- Full local battery green on the branch: lint, typecheck, 917/917 unit,
+  71/71 e2e (5.2 min, against the Next standalone production build),
+  47/47 sync-DB, secret-scan, version-check, cost-table, `next build` +
+  `build:standalone`, `vite build`, `vite dev` (:3001) and `vite preview`
+  (:4173, real workerd) with 16 route probes (incl. live keyless MangaDex
+  search, unconfigured-provider graceful mode, PWA manifest + sw.js +
+  icons, client chunks via Workers Assets, generated CSP header, and
+  POST /api/echo/translate). Historical PoC: `docs/workers-poc/POC_REPORT.md`.
 
-## Staging deployment steps (owner, ~20 minutes)
+## Staging deployment steps (owner, ~15 minutes)
 
 1. Create a Cloudflare account and claim a `*.workers.dev` subdomain.
-2. In the repo:
+2. In the repo (the `infra/cloudflare-staging-prep` branch, or main after
+   it merges — the vinext setup is already committed):
    ```bash
-   bun install
-   bunx vinext init --platform cloudflare   # non-destructive (PoC-verified)
-   # apply the two one-line fixes above
-   bun run build:vinext                     # local workerd build first
-   bunx wrangler deploy --name echo-staging # STAGING only
+   bun install --frozen-lockfile
+   bun run build:vinext        # local workerd build (sanity check)
+   bun run start:vinext        # optional: local preview on :4173
+   bunx cf auth login          # one-time browser login (CI: CLOUDFLARE_API_TOKEN)
+   bun run deploy:vinext       # builds + ships the echo-staging Worker
+   # no Cloudflare account yet? validate the full build + config without
+   # uploading anything:
+   bunx cf deploy --dry-run
    ```
 3. Configure the variables — **read the classification below first**: the two
    groups are set through DIFFERENT mechanisms, and mixing them up is the
@@ -32,11 +51,11 @@ human checkpoint). Nothing here has been deployed or claimed as deployed.*
 ## Environment variables — the two groups (verified against the code)
 
 Next.js inlines every `NEXT_PUBLIC_*` variable into the **client JavaScript
-bundle at build time**. A `wrangler secret` set after the build is only
+bundle at build time**. A secret set after the build (via the `cf` CLI) is only
 visible to the **server runtime** — it never reaches the already-compiled
 browser bundle. So:
 
-### Group A — Runtime secrets (server-only, `wrangler secret put`)
+### Group A — Runtime secrets (server-only, `cf workers secrets update`)
 
 Read exclusively inside server API routes at request time; never referenced
 by client code, never inlined, never exposed in responses or logs.
@@ -54,16 +73,20 @@ by client code, never inlined, never exposed in responses or logs.
 
 Enter them with:
 ```bash
-bunx wrangler secret put TRAKT_CLIENT_ID       --name echo-staging
-bunx wrangler secret put IGDB_CLIENT_ID        --name echo-staging
-bunx wrangler secret put IGDB_CLIENT_SECRET    --name echo-staging
-bunx wrangler secret put TMDB_READ_ACCESS_TOKEN --name echo-staging
-bunx wrangler secret put GOOGLE_BOOKS_API_KEY  --name echo-staging
-bunx wrangler secret put EUROPEANA_API_KEY     --name echo-staging
+# one-time login first:  bunx cf auth login
+bunx cf workers secrets update TRAKT_CLIENT_ID        --worker echo-staging
+bunx cf workers secrets update IGDB_CLIENT_ID         --worker echo-staging
+bunx cf workers secrets update IGDB_CLIENT_SECRET     --worker echo-staging
+bunx cf workers secrets update TMDB_READ_ACCESS_TOKEN --worker echo-staging
+bunx cf workers secrets update GOOGLE_BOOKS_API_KEY   --worker echo-staging
+bunx cf workers secrets update EUROPEANA_API_KEY      --worker echo-staging
 # plus SUPABASE_SERVICE_ROLE_KEY / UPSTASH_* only if those features are used
 ```
-Secrets are entered in Wrangler (never in files, never in chat, never
-committed). A runtime secret changed later takes effect without rebuilding.
+Secrets are entered in the `cf` CLI prompts (never in files, never in chat,
+never committed; avoid `--text` — it lands in shell history). A runtime
+secret changed later takes effect without rebuilding.
+`cf workers secrets list --worker echo-staging` shows what is set
+(names only).
 
 ### Group B — Build variables (public-by-design, must exist AT BUILD TIME)
 
@@ -71,8 +94,8 @@ These are `NEXT_PUBLIC_*` values the **browser** reads (public-by-design
 keys and feature flags). They are compiled into the client bundle when
 `bun run build:vinext` runs, so they must be present in the build
 environment — a `.env` file or exported shell variables — **before** the
-build. Setting them as wrangler secrets after the build has NO effect on
-the client bundle. NOTE: NO API key other than RAWG's may ever be a
+build. Setting them as Worker secrets after the build has NO effect on the
+client bundle. NOTE: NO API key other than RAWG's may ever be a
 `NEXT_PUBLIC_*` variable — TMDB, IGDB, Trakt, Google Books and Europeana
 keys are Group A runtime secrets.
 
@@ -100,7 +123,7 @@ NEXT_PUBLIC_GBOOKS_ENABLED=1
 NEXT_PUBLIC_EUROPEANA_ENABLED=1
 
 bun run build:vinext        # the values above are baked into the client bundle
-bunx wrangler deploy --name echo-staging
+bun run deploy:vinext       # build + ship the echo-staging Worker in one command
 ```
 Changing a Group B value later requires a **rebuild + redeploy**, not just a
 secret update.
@@ -159,8 +182,13 @@ To run the expanded catalogue providers on a Cloudflare deployment:
 
 ## Rollback
 
-`wrangler deployments rollback --name echo-staging`. The Vercel legacy
-deployment stays untouched until the production cutover decision (owner).
+```bash
+bunx cf workers versions list --worker echo-staging      # find the last good version
+bunx cf workers deployments create --worker echo-staging # point traffic back at it
+```
+(The dashboard's Worker versions screen also offers instant rollback.) The
+Vercel legacy deployment stays untouched until the production cutover
+decision (owner).
 
 ## Production cutover (separate owner decision — NOT part of staging)
 

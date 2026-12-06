@@ -35,6 +35,36 @@
 
 ---
 
+## طريقة 3: النشر على Cloudflare Workers — Staging (الوجهة المعتمدة)
+
+الفرع `infra/cloudflare-staging-prep` جهّز كل حاجة: إعداد vinext الرسمي
+(vinext 1.4.7) وملفي `vite.config.ts` + `cloudflare.config.ts` (اسم الـ
+Worker: `echo-staging`)، ومسار Next.js الأصلي شغال زي ما هو. كل الاختبارات
+المحلية عدّت (917 وحدة + 71 e2e + 47 مزامنة + البناءين)، وحجم الـ Worker
+فعليًا 2.77 MiB خام من حدود 64 MiB (يعني ≈4% بس — الحد القديم 3 MiB
+اتلغى من Cloudflare خالص).
+
+الخطوات (من جوه مجلد المشروع):
+```bash
+bun install --frozen-lockfile
+bun run build:vinext     # بناء محلي للتأكيد
+bunx cf auth login       # تسجيل دخول مرة واحدة (بدون حساب؟ جرّب: bunx cf deploy --dry-run)
+bun run deploy:vinext    # بناء + نشر echo-staging في أمر واحد
+```
+
+بعد النشر حطّ الأسرار اللي محتاجها (كلها اختيارية — التطبيق شغال من غيرها):
+```bash
+bunx cf workers secrets update TRAKT_CLIENT_ID --worker echo-staging
+# والباقي بنفس الطريقة (شوف الجدول تحت)
+```
+
+> ده نشر **staging** بس. مفيش نشر إنتاج ولا لمس لـ DNS ولا نسخة Vercel
+> الحالية غير بقرار المالك بعدين — التفاصيل الكاملة في
+> `ECHO_HUMAN_HANDOFF/CLOUDFLARE_SETUP.md` و
+> `docs/runbooks/CLOUDFLARE_STAGING_RUNBOOK.md`.
+
+---
+
 ## إلغاء الرفع المجدول (لو موجود عندك على Vercel)
 
 1. ادخل على https://vercel.com وافتح المشروع القديم (echo-wheat-one)
@@ -66,8 +96,8 @@
 البناء** — لازم تكون موجودة في `.env` **قبل** أمر البناء. أما أسرار
 السيرفر (تحت) فبتتقرا وقت الطلب وممكن تتضيف بأي وقت من غير إعادة بناء.
 
-**أسرار السيرفر (runtime secrets):** اكتبها في Wrangler أو إعدادات
-الاستضافة — عمرها ما تصل للمتصفح:
+**أسرار السيرفر (runtime secrets):** اكتبها بأمر `cf` بتاع Cloudflare (أو من
+لوحة التحكم) — عمرها ما تصل للمتصفح:
 
 | السر | الفايدة | ازاي تجيبه |
 |---|---|---|
