@@ -59,3 +59,6 @@ dev.out.log
 server.log
 test
 prompt
+/dist/
+.vinext/
+.cloudflare/

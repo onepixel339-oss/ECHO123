@@ -69,7 +69,7 @@ const eslintConfig = [...nextCoreWebVitals, ...nextTypescript, {
     "no-console": "off",
   },
 }, {
-  ignores: ["node_modules/**", ".next/**", "out/**", "build/**", "next-env.d.ts", "examples/**", "skills", "work/**", "download/**", "scripts/**"]
+  ignores: ["node_modules/**", ".next/**", "out/**", "build/**", "next-env.d.ts", "examples/**", "skills", "work/**", "download/**", "scripts/**", ".cloudflare/**", ".vinext/**", "dist/**"]
 }];
 
 export default eslintConfig;

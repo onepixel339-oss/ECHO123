@@ -38,8 +38,8 @@ function StatusBody() {
   React.useEffect(() => {
     let cancelled = false;
     fetch("/api/health")
-      .then((r) => r.json())
-      .then((data: HealthPayload) => {
+      .then((r) => r.json() as Promise<HealthPayload>)
+      .then((data) => {
         if (!cancelled) setHealth(data);
       })
       .catch(() => {
