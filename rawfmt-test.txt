@@ -1,0 +1,7 @@
+{
+  "lockfileVersion": 1,
+  "test": "quotes \"here\" and \"there\"",
+  "hash": "sha512-QWERTYuiop+ASDFghjkl/ZXCVbnm==",
+  "url": "https://registry.npmjs.org/a/-/a-1.0.0.tgz",
+  "nested": { "dep": "^1.2.3" },
+}
